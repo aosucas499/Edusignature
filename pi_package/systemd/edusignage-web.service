@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=edusignage
 Group=edusignage
+SupplementaryGroups=video render
 WorkingDirectory=/opt/edusignage/app
 Environment=EDUSIGNAGE_DB=/opt/edusignage/data/edusignage.db
 Environment=EDUSIGNAGE_MEDIA=/opt/edusignage/media

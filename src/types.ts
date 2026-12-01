@@ -251,11 +251,20 @@ export type WebcamMode = 'mirror' | 'eyetoy' | 'presence' | 'photocall';
 
 export type WebcamEffect = 'natural' | 'pixel' | 'gameboy' | 'neon' | 'comic';
 
+export interface WebcamDeviceInfo {
+  path: string;
+  name: string;
+  driver: string;
+  readable: boolean;
+  isUsb: boolean;
+}
+
 export interface WebcamPublicConfig {
   mode: WebcamMode;
   effect: WebcamEffect;
   greeting: string;
   showClock: boolean;
+  devicePath: string;
   photoTriggerSeq: number;
   schoolName: string;
   subtitle: string;
@@ -263,6 +272,9 @@ export interface WebcamPublicConfig {
   logoPath: string;
   lanBaseUrl: string;
   hasWebcamDevice: boolean;
+  ffmpegInstalled: boolean;
+  v4l2CtlInstalled: boolean;
+  devices: WebcamDeviceInfo[];
   updatedAt: string;
 }
 

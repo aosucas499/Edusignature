@@ -334,6 +334,7 @@ class ExclusivePlayer:
                 chromium,
                 *self._chromium_base_flags(),
                 "--use-fake-ui-for-media-stream",
+                "--disable-features=WebRtcPipeWireCamera",
                 "--autoplay-policy=no-user-gesture-required",
                 f"--app=http://127.0.0.1:{port}/hall-cam?{qs}",
             ]

@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 import psutil
 from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from archive_importer import (
@@ -37,7 +37,11 @@ from webcam_store import (
     get_ephemeral_photo,
     get_hall_cam_state,
     has_physical_webcam,
+    list_usb_webcams,
+    mjpeg_frame_generator,
+    resolve_capture_device,
     save_ephemeral_photo,
+    stop_active_v4l2_stream,
     sync_from_player_config,
     update_hall_cam_state,
 )
@@ -1003,6 +1007,7 @@ async def webcam_public_config(request: Request):
     else:
         lan_base_url = f"http://{lan_ip}:{port}"
 
+    devices = list_usb_webcams()
     return {
         **cam_state,
         "schoolName": standby.get("school_name", "EduSignage Pi"),
@@ -1010,8 +1015,69 @@ async def webcam_public_config(request: Request):
         "messages": msgs if isinstance(msgs, list) else [],
         "logoPath": standby.get("logo_path", ""),
         "lanBaseUrl": lan_base_url,
-        "hasWebcamDevice": has_physical_webcam(),
+        "hasWebcamDevice": len(devices) > 0,
+        "ffmpegInstalled": bool(shutil.which("ffmpeg")),
+        "v4l2CtlInstalled": bool(shutil.which("v4l2-ctl")),
+        "devices": devices,
     }
+
+
+@app.get("/api/webcam/devices")
+async def webcam_devices(_user: str = Depends(require_auth)):
+    return {
+        "devices": list_usb_webcams(),
+        "ffmpegInstalled": bool(shutil.which("ffmpeg")),
+        "v4l2CtlInstalled": bool(shutil.which("v4l2-ctl")),
+        "selectedDevice": get_hall_cam_state().get("devicePath", ""),
+    }
+
+
+@app.get("/api/webcam/stream")
+async def webcam_v4l2_stream(
+    request: Request,
+    device: str = "",
+    edusignage_session: Optional[str] = Cookie(default=None),
+):
+    settings = await get_settings_map()
+    client_host = request.client.host if request.client else ""
+    is_loopback = client_host in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+    if settings.get("auth_enabled") == "true" and not is_loopback:
+        if not verify_session(edusignage_session):
+            raise HTTPException(status_code=401, detail="Sesión requerida")
+
+    if not shutil.which("ffmpeg"):
+        raise HTTPException(status_code=503, detail="ffmpeg no está instalado para streaming V4L2.")
+
+    chosen = resolve_capture_device(device)
+    if not chosen:
+        raise HTTPException(status_code=404, detail="No hay ninguna webcam USB de captura detectada en /dev/video*.")
+    if not chosen.get("readable", True):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Sin permisos de lectura sobre {chosen['path']} para el usuario de servicio (ejecuta update.sh).",
+        )
+
+    return StreamingResponse(
+        mjpeg_frame_generator(chosen["path"]),
+        media_type="multipart/x-mixed-replace; boundary=edusignageframe",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.post("/api/webcam/stream/stop")
+async def webcam_v4l2_stream_stop(request: Request, edusignage_session: Optional[str] = Cookie(default=None)):
+    settings = await get_settings_map()
+    client_host = request.client.host if request.client else ""
+    is_loopback = client_host in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+    if settings.get("auth_enabled") == "true" and not is_loopback:
+        if not verify_session(edusignage_session):
+            raise HTTPException(status_code=401, detail="Sesión requerida")
+    stop_active_v4l2_stream()
+    return {"ok": True}
 
 
 @app.post("/api/webcam/control")

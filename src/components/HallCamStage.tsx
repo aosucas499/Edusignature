@@ -12,6 +12,7 @@ interface HallCamStageProps {
   lanBaseUrl: string;
   showClock?: boolean;
   kioskMode?: boolean;
+  preferredDevice?: string;
   externalPhotoTriggerSeq?: number;
   onModeCycle?: (nextMode: WebcamMode) => void;
   onEffectCycle?: (nextEffect: WebcamEffect) => void;
@@ -80,12 +81,14 @@ export const HallCamStage: React.FC<HallCamStageProps> = ({
   lanBaseUrl,
   showClock = true,
   kioskMode = false,
+  preferredDevice = '',
   externalPhotoTriggerSeq = 0,
   onModeCycle,
   onEffectCycle,
 }) => {
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mjpegImgRef = useRef<HTMLImageElement | null>(null);
   const simCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const filterCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -103,8 +106,10 @@ export const HallCamStage: React.FC<HallCamStageProps> = ({
   const zoneCooldownUntilRef = useRef(0);
   const flashUntilRef = useRef(0);
 
-  const [sourceKind, setSourceKind] = useState<'camera' | 'simulator'>('camera');
+  const [sourceKind, setSourceKind] = useState<'camera' | 'v4l2' | 'simulator'>('camera');
+  const sourceKindRef = useRef<'camera' | 'v4l2' | 'simulator'>('camera');
   const [forceSimulator, setForceSimulator] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [score, setScore] = useState(0);
   const [bestScore, setBestScore] = useState(0);
@@ -183,48 +188,190 @@ export const HallCamStage: React.FC<HallCamStageProps> = ({
     return () => window.clearInterval(t);
   }, [Boolean(qrState)]);
 
-  // Inicialización de cámara real o simulador sintético sin cámara física
+  useEffect(() => {
+    sourceKindRef.current = sourceKind;
+  }, [sourceKind]);
+
+  // Inicialización dual: 1) getUserMedia flexible, 2) respaldo V4L2/FFmpeg MJPEG desde la Pi, 3) simulador
   useEffect(() => {
     let stream: MediaStream | null = null;
     let cancelled = false;
+    let v4l2Timeout: number | null = null;
+
+    const stopStreams = () => {
+      if (v4l2Timeout !== null) {
+        window.clearTimeout(v4l2Timeout);
+        v4l2Timeout = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach((tr) => tr.stop());
+        stream = null;
+      }
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+      if (mjpegImgRef.current) {
+        mjpegImgRef.current.onload = null;
+        mjpegImgRef.current.onerror = null;
+        if (mjpegImgRef.current.src) {
+          mjpegImgRef.current.removeAttribute('src');
+          fetch('/api/webcam/stream/stop', { method: 'POST', keepalive: true }).catch(() => {});
+        }
+      }
+    };
+
+    const startV4l2Fallback = (directReason: string | null) => {
+      const img = mjpegImgRef.current;
+      if (!img || cancelled) {
+        setSourceKind('simulator');
+        setCameraError(directReason || 'Sin webcam USB detectada · Simulador activo');
+        return;
+      }
+
+      const qs = preferredDevice
+        ? `?device=${encodeURIComponent(preferredDevice)}&t=${Date.now()}`
+        : `?t=${Date.now()}`;
+      let settled = false;
+
+      v4l2Timeout = window.setTimeout(() => {
+        if (settled || cancelled) return;
+        settled = true;
+        img.onload = null;
+        img.onerror = null;
+        img.removeAttribute('src');
+        fetch('/api/webcam/stream/stop', { method: 'POST', keepalive: true }).catch(() => {});
+        setSourceKind('simulator');
+        setCameraError(directReason || 'La webcam USB tardó en responder en V4L2 · Simulador activo');
+      }, 4500);
+
+      img.onload = () => {
+        if (settled || cancelled) return;
+        if (img.naturalWidth > 0) {
+          settled = true;
+          if (v4l2Timeout !== null) {
+            window.clearTimeout(v4l2Timeout);
+            v4l2Timeout = null;
+          }
+          setSourceKind('v4l2');
+          setCameraError(null);
+        }
+      };
+
+      img.onerror = () => {
+        if (settled || cancelled) return;
+        settled = true;
+        if (v4l2Timeout !== null) {
+          window.clearTimeout(v4l2Timeout);
+          v4l2Timeout = null;
+        }
+        img.onload = null;
+        img.onerror = null;
+        img.removeAttribute('src');
+        setSourceKind('simulator');
+        setCameraError(
+          directReason || 'Sin webcam USB física en /dev/video* (o falta ffmpeg) · Simulador activo'
+        );
+      };
+
+      img.src = `/api/webcam/stream${qs}`;
+    };
+
+    const waitForVideoFrames = (videoEl: HTMLVideoElement): Promise<boolean> =>
+      new Promise((resolve) => {
+        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          resolve(true);
+          return;
+        }
+        let done = false;
+        const finish = (ok: boolean) => {
+          if (done) return;
+          done = true;
+          videoEl.removeEventListener('loadeddata', onReady);
+          videoEl.removeEventListener('canplay', onReady);
+          resolve(ok);
+        };
+        const onReady = () => {
+          if (videoEl.videoWidth > 0) finish(true);
+        };
+        videoEl.addEventListener('loadeddata', onReady);
+        videoEl.addEventListener('canplay', onReady);
+        window.setTimeout(() => finish(videoEl.videoWidth > 0), 2000);
+      });
 
     const startCamera = async () => {
-      if (forceSimulator || !navigator.mediaDevices?.getUserMedia) {
+      stopStreams();
+      if (forceSimulator) {
         setSourceKind('simulator');
         setCameraError(null);
         return;
       }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 360 }, facingMode: 'user' },
-          audio: false,
-        });
-        if (cancelled) {
-          stream.getTracks().forEach((tr) => tr.stop());
-          return;
+
+      let directFailureReason: string | null = null;
+      const shouldTryDirect = !preferredDevice && Boolean(navigator.mediaDevices?.getUserMedia);
+
+      if (shouldTryDirect && navigator.mediaDevices?.getUserMedia) {
+        const attempts: MediaStreamConstraints[] = [
+          { video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+          { video: true, audio: false },
+        ];
+        for (const constraints of attempts) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(constraints);
+            if (cancelled) {
+              stream.getTracks().forEach((tr) => tr.stop());
+              return;
+            }
+            const videoEl = videoRef.current;
+            if (videoEl) {
+              videoEl.srcObject = stream;
+              await videoEl.play().catch(() => {});
+              const hasFrames = await waitForVideoFrames(videoEl);
+              if (hasFrames && !cancelled) {
+                setSourceKind('camera');
+                setCameraError(null);
+                return;
+              }
+            }
+            stream.getTracks().forEach((tr) => tr.stop());
+            stream = null;
+            directFailureReason = 'Chromium abrió la cámara pero no entregó fotogramas';
+          } catch (err) {
+            if (stream) {
+              stream.getTracks().forEach((tr) => tr.stop());
+              stream = null;
+            }
+            const name = err instanceof Error ? err.name : 'Error';
+            directFailureReason =
+              name === 'NotAllowedError'
+                ? 'Permiso de cámara bloqueado en navegador'
+                : name === 'NotFoundError'
+                ? 'Chromium no detectó cámara USB directa'
+                : `Navegador (${name})`;
+          }
         }
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => {});
-        }
-        setSourceKind('camera');
-        setCameraError(null);
-      } catch {
-        if (!cancelled) {
-          setSourceKind('simulator');
-          setCameraError('Sin webcam física detectada · Simulador de movimiento activo');
-        }
+      } else if (!preferredDevice && !navigator.mediaDevices?.getUserMedia) {
+        directFailureReason = 'Navegador en HTTP remoto; intentando cámara USB de la Pi';
+      }
+
+      if (!cancelled) {
+        startV4l2Fallback(directFailureReason);
       }
     };
 
-    void startCamera();
-    return () => {
-      cancelled = true;
-      if (stream) {
-        stream.getTracks().forEach((tr) => tr.stop());
+    const handleBeforeUnload = () => {
+      if (mjpegImgRef.current?.src) {
+        navigator.sendBeacon?.('/api/webcam/stream/stop');
       }
     };
-  }, [forceSimulator]);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    void startCamera();
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      stopStreams();
+    };
+  }, [forceSimulator, preferredDevice, retryNonce]);
 
   const captureAndUploadEphemeral = useCallback(async () => {
     const canvas = displayCanvasRef.current;
@@ -380,10 +527,14 @@ export const HallCamStage: React.FC<HallCamStageProps> = ({
       if (!ctx) return;
 
       const video = videoRef.current;
+      const imgEl = mjpegImgRef.current;
+      const activeSource = sourceKindRef.current;
       const useRealVideo =
-        sourceKind === 'camera' && video && video.readyState >= 2 && video.videoWidth > 0;
-      const srcEl: CanvasImageSource = useRealVideo ? video : simCanvas;
-      if (!useRealVideo) {
+        activeSource === 'camera' && video && video.readyState >= 2 && video.videoWidth > 0;
+      const useV4l2Img =
+        !useRealVideo && activeSource === 'v4l2' && imgEl && imgEl.naturalWidth > 0;
+      const srcEl: CanvasImageSource = useRealVideo ? video : useV4l2Img ? imgEl : simCanvas;
+      if (!useRealVideo && !useV4l2Img) {
         drawSyntheticScene(nowMs);
       }
 
@@ -733,11 +884,12 @@ export const HallCamStage: React.FC<HallCamStageProps> = ({
 
     rafId = window.requestAnimationFrame(renderFrame);
     return () => window.cancelAnimationFrame(rafId);
-  }, [sourceKind, kioskMode, schoolName, onModeCycle, onEffectCycle, triggerPhotocall]);
+  }, [kioskMode, schoolName, onModeCycle, onEffectCycle, triggerPhotocall]);
 
   return (
     <div className="relative w-full aspect-video rounded-xl overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-800 select-none">
       <video ref={videoRef} playsInline muted className="hidden" />
+      <img ref={mjpegImgRef} alt="" referrerPolicy="no-referrer" className="hidden" />
       <canvas
         ref={displayCanvasRef}
         width={CANVAS_W}
@@ -870,14 +1022,26 @@ export const HallCamStage: React.FC<HallCamStageProps> = ({
       {/* Pie informativo de privacidad y controles rápidos en vista previa */}
       <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="rounded-lg bg-slate-950/75 border border-white/10 px-2.5 py-1 text-slate-200 font-mono">
-          Cámara en vivo · Sin grabación en disco · {sourceKind === 'camera' ? 'Webcam real' : 'Simulador'}
+          Cámara en vivo · Sin grabación en disco ·{' '}
+          {sourceKind === 'camera'
+            ? 'Webcam directa'
+            : sourceKind === 'v4l2'
+            ? 'Webcam USB Pi (V4L2)'
+            : 'Simulador'}
         </div>
 
         {!kioskMode && (
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setForceSimulator((s) => !s)}
+              onClick={() => {
+                if (sourceKind === 'simulator') {
+                  setForceSimulator(false);
+                  setRetryNonce((n) => n + 1);
+                } else {
+                  setForceSimulator(true);
+                }
+              }}
               className="rounded-lg bg-slate-950/80 border border-white/15 px-2.5 py-1 text-white hover:bg-slate-900 flex items-center gap-1 whitespace-nowrap"
             >
               <RefreshCw className="w-3 h-3" />
@@ -910,8 +1074,8 @@ export const HallCamStage: React.FC<HallCamStageProps> = ({
         )}
       </div>
 
-      {cameraError && !kioskMode && (
-        <div className="absolute top-3 right-3 rounded-lg bg-amber-950/85 border border-amber-500/40 px-2.5 py-1 text-[11px] text-amber-200">
+      {cameraError && (
+        <div className="absolute top-3 right-3 rounded-lg bg-amber-950/85 border border-amber-500/40 px-2.5 py-1 text-[11px] text-amber-200 max-w-xs">
           {cameraError}
         </div>
       )}

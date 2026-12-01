@@ -43,10 +43,10 @@ fi
 
 REPO_DIR="${INSTALL_DIR}/repo"
 
-echo "==> Asegurando dependencias X11, HDMI-CEC, Samba y Bluetooth (BlueZ/joystick)..."
+echo "==> Asegurando dependencias X11, Webcam USB (v4l-utils/ffmpeg), HDMI-CEC, Samba y Bluetooth (BlueZ/joystick)..."
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
   xserver-xorg xserver-xorg-legacy xinit xauth openbox unclutter x11-xserver-utils dbus-x11 kbd \
-  v4l-utils cec-utils bluez rfkill joystick samba >/dev/null 2>&1 || true
+  v4l-utils ffmpeg cec-utils bluez rfkill joystick samba >/dev/null 2>&1 || true
 DEBIAN_FRONTEND=noninteractive apt-get install -y bluez-tools >/dev/null 2>&1 || true
 usermod -aG video,audio,render,tty,input edusignage 2>/dev/null || true
 usermod -aG bluetooth edusignage 2>/dev/null || true
@@ -115,7 +115,7 @@ done
 echo "  - Limpieza de telemetría Chromium completada (${PMA_REMOVED} archivo(s) .pma purgados)."
 
 cp -r "${REPO_DIR}/pi_package/app/"* "${INSTALL_DIR}/app/"
-chmod 0755 "${INSTALL_DIR}/app/start_x11.sh" "${INSTALL_DIR}/app/configure_retroarch.sh" "${INSTALL_DIR}/app/configure_bluetooth.sh" "${INSTALL_DIR}/app/configure_samba.sh" "${INSTALL_DIR}/app/cec_control.sh"
+chmod 0755 "${INSTALL_DIR}/app/start_x11.sh" "${INSTALL_DIR}/app/configure_retroarch.sh" "${INSTALL_DIR}/app/configure_bluetooth.sh" "${INSTALL_DIR}/app/configure_samba.sh" "${INSTALL_DIR}/app/configure_webcam.sh" "${INSTALL_DIR}/app/cec_control.sh"
 cp "${REPO_DIR}/pi_package/openbox/autostart" /etc/xdg/openbox/edusignage-xinitrc
 chmod 0755 /etc/xdg/openbox/edusignage-xinitrc
 "${INSTALL_DIR}/venv/bin/pip" install -r "${REPO_DIR}/pi_package/requirements.txt"
@@ -123,6 +123,7 @@ chmod 0755 /etc/xdg/openbox/edusignage-xinitrc
 bash "${INSTALL_DIR}/app/configure_bluetooth.sh"
 bash "${INSTALL_DIR}/app/configure_retroarch.sh"
 bash "${INSTALL_DIR}/app/configure_samba.sh"
+bash "${INSTALL_DIR}/app/configure_webcam.sh"
 
 if [[ -t 0 ]] && command -v smbpasswd >/dev/null 2>&1 && command -v pdbedit >/dev/null 2>&1; then
   SMB_SSH_USER="${SUDO_USER:-}"

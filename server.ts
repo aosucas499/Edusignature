@@ -49,8 +49,13 @@ import {
   detectLanIp,
   getEphemeralPhoto,
   getHallCamState,
-  hasPhysicalWebcamDevice,
+  isFfmpegInstalled,
+  isV4l2CtlInstalled,
+  listUsbWebcams,
+  resolveCaptureDevice,
   saveEphemeralPhoto,
+  spawnV4l2MjpegProcess,
+  stopActiveV4l2Stream,
   syncHallCamFromPlayerConfig,
   updateHallCamState,
 } from './server/webcam.ts';
@@ -955,6 +960,7 @@ app.get('/api/webcam/public-config', (req, res) => {
       ? `${proto}://${hostHeader}`
       : `http://${lanIp}:${port}`;
 
+  const devices = listUsbWebcams();
   res.json({
     ...camState,
     schoolName: standby.school_name,
@@ -962,8 +968,122 @@ app.get('/api/webcam/public-config', (req, res) => {
     messages,
     logoPath: standby.logo_path,
     lanBaseUrl,
-    hasWebcamDevice: hasPhysicalWebcamDevice(),
+    hasWebcamDevice: devices.length > 0,
+    ffmpegInstalled: isFfmpegInstalled(),
+    v4l2CtlInstalled: isV4l2CtlInstalled(),
+    devices,
   });
+});
+
+app.get('/api/webcam/devices', requireAuthIfEnabled, (_req, res) => {
+  res.json({
+    devices: listUsbWebcams(),
+    ffmpegInstalled: isFfmpegInstalled(),
+    v4l2CtlInstalled: isV4l2CtlInstalled(),
+    selectedDevice: getHallCamState().devicePath,
+  });
+});
+
+app.get('/api/webcam/stream', (req, res) => {
+  const settings = getSettingsMap();
+  const remoteIp = req.ip || req.socket.remoteAddress || '';
+  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+  if (settings.auth_enabled === 'true' && !isLoopback) {
+    const cookies = parseCookies(req.headers.cookie);
+    const session = verifyToken(cookies.edusignage_session);
+    if (!session) {
+      res.status(401).json({ error: 'Sesión requerida para stream remoto.' });
+      return;
+    }
+  }
+
+  if (!isFfmpegInstalled()) {
+    res.status(503).json({ error: 'ffmpeg no está instalado para streaming V4L2.' });
+    return;
+  }
+
+  const chosen = resolveCaptureDevice(String(req.query.device || ''));
+  if (!chosen) {
+    res.status(404).json({ error: 'No hay ninguna webcam USB de captura detectada en /dev/video*.' });
+    return;
+  }
+  if (!chosen.readable) {
+    res.status(403).json({ error: `Sin permisos de lectura sobre ${chosen.path}.` });
+    return;
+  }
+
+  let headersSent = false;
+  let clientClosed = false;
+  let retriedUnconstrained = false;
+  let buf = Buffer.alloc(0);
+
+  const wireProc = (constrained: boolean) => {
+    const proc = spawnV4l2MjpegProcess(chosen.path, constrained);
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      if (clientClosed) return;
+      buf = Buffer.concat([buf, chunk]);
+      while (true) {
+        const soi = buf.indexOf(Buffer.from([0xff, 0xd8]));
+        if (soi === -1) {
+          if (buf.length > 65536) buf = buf.subarray(buf.length - 2);
+          break;
+        }
+        if (soi > 0) buf = buf.subarray(soi);
+        const eoi = buf.indexOf(Buffer.from([0xff, 0xd9]), 2);
+        if (eoi === -1) break;
+        const frame = buf.subarray(0, eoi + 2);
+        buf = buf.subarray(eoi + 2);
+        if (!headersSent) {
+          headersSent = true;
+          res.writeHead(200, {
+            'Content-Type': 'multipart/x-mixed-replace; boundary=edusignageframe',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'X-Content-Type-Options': 'nosniff',
+          });
+        }
+        res.write(`--edusignageframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${frame.length}\r\n\r\n`);
+        res.write(frame);
+        res.write('\r\n');
+      }
+    });
+
+    proc.on('exit', (code) => {
+      if (clientClosed) return;
+      if (!headersSent && code !== 0 && !retriedUnconstrained) {
+        retriedUnconstrained = true;
+        buf = Buffer.alloc(0);
+        wireProc(false);
+        return;
+      }
+      if (!headersSent && code !== 0 && !res.writableEnded) {
+        res.status(503).json({ error: `No se pudo abrir ${chosen.path} con FFmpeg V4L2.` });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+  };
+
+  wireProc(true);
+  req.on('close', () => {
+    clientClosed = true;
+    stopActiveV4l2Stream();
+  });
+});
+
+app.post('/api/webcam/stream/stop', (req, res) => {
+  const settings = getSettingsMap();
+  const remoteIp = req.ip || req.socket.remoteAddress || '';
+  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+  if (settings.auth_enabled === 'true' && !isLoopback) {
+    const cookies = parseCookies(req.headers.cookie);
+    const session = verifyToken(cookies.edusignage_session);
+    if (!session) {
+      res.status(401).json({ error: 'Sesión requerida.' });
+      return;
+    }
+  }
+  stopActiveV4l2Stream();
+  res.json({ ok: true });
 });
 
 app.post('/api/webcam/control', requireAuthIfEnabled, (req, res) => {

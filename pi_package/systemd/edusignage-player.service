@@ -8,6 +8,7 @@ Requires=edusignage-x11.service
 Type=simple
 User=edusignage
 Group=edusignage
+SupplementaryGroups=video audio render input
 WorkingDirectory=/opt/edusignage/app
 Environment=HOME=/opt/edusignage
 Environment=DISPLAY=:0

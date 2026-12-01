@@ -80,14 +80,32 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
     effect: WebcamEffect;
     greeting: string;
     showClock: boolean;
+    devicePath: string;
   }>({
     mode: 'mirror',
     effect: 'pixel',
     greeting: '¡Hola! Muévete frente a la pantalla para interactuar',
     showClock: true,
+    devicePath: '',
   });
   const [webcamMeta, setWebcamMeta] = useState<WebcamPublicConfig | null>(null);
   const [webcamPhotoSeq, setWebcamPhotoSeq] = useState(0);
+
+  const refreshWebcamMeta = async () => {
+    try {
+      const cfg = await apiRequest<WebcamPublicConfig>('/api/webcam/public-config');
+      setWebcamMeta(cfg);
+      setWebcamCfg({
+        mode: cfg.mode,
+        effect: cfg.effect,
+        greeting: cfg.greeting,
+        showClock: cfg.showClock,
+        devicePath: cfg.devicePath || '',
+      });
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     apiRequest<MediaAsset[]>('/api/media?category=images')
@@ -96,17 +114,7 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
     apiRequest<MediaAsset[]>('/api/media?category=videos')
       .then((items) => setVideosList(items.filter((i) => !i.isDirectory)))
       .catch(() => {});
-    apiRequest<WebcamPublicConfig>('/api/webcam/public-config')
-      .then((cfg) => {
-        setWebcamMeta(cfg);
-        setWebcamCfg({
-          mode: cfg.mode,
-          effect: cfg.effect,
-          greeting: cfg.greeting,
-          showClock: cfg.showClock,
-        });
-      })
-      .catch(() => {});
+    void refreshWebcamMeta();
   }, []);
 
   useEffect(() => {
@@ -651,8 +659,44 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
               </p>
             </div>
 
-            <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 pb-3">
-              Cámara USB en Pi: {webcamMeta?.hasWebcamDevice ? 'Detectada (/dev/video*)' : 'Pendiente / Simulador activo'} · Almacenamiento en SD: 0 bytes
+            <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 pb-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  Cámara USB en Pi:{' '}
+                  {webcamMeta?.devices && webcamMeta.devices.length > 0
+                    ? `${webcamMeta.devices.length} detectada(s) · ${webcamMeta.devices[0].path}`
+                    : 'Sin cámara /dev/video* · Simulador'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void refreshWebcamMeta()}
+                  className="text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
+                >
+                  Reescanear USB
+                </button>
+              </div>
+              <div className="text-slate-500">
+                FFmpeg V4L2: {webcamMeta?.ffmpegInstalled ? 'OK' : 'Pendiente update.sh'} · v4l2-ctl:{' '}
+                {webcamMeta?.v4l2CtlInstalled ? 'OK' : 'Pendiente update.sh'} · SD: 0 bytes
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Cámara USB de captura (Pi V4L2 / Automático)
+              </label>
+              <select
+                value={webcamCfg.devicePath}
+                onChange={(e) => setWebcamCfg({ ...webcamCfg, devicePath: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-mono"
+              >
+                <option value="">Automático (Chromium directo o primera cámara USB)</option>
+                {(webcamMeta?.devices || []).map((dev) => (
+                  <option key={dev.path} value={dev.path}>
+                    {dev.path} · {dev.name} {dev.readable ? '' : '(Sin permiso video)'}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -772,6 +816,7 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
               messages={webcamMeta?.messages || []}
               lanBaseUrl={webcamMeta?.lanBaseUrl || (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8080')}
               showClock={webcamCfg.showClock}
+              preferredDevice={webcamCfg.devicePath}
               externalPhotoTriggerSeq={webcamPhotoSeq}
               onModeCycle={(nextMode) => setWebcamCfg((prev) => ({ ...prev, mode: nextMode }))}
               onEffectCycle={(nextEffect) => setWebcamCfg((prev) => ({ ...prev, effect: nextEffect }))}

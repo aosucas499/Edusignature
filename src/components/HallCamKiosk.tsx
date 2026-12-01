@@ -21,6 +21,7 @@ export const HallCamKiosk: React.FC = () => {
   const [messages, setMessages] = useState<string[]>([]);
   const [lanBaseUrl, setLanBaseUrl] = useState(window.location.origin);
   const [showClock, setShowClock] = useState(true);
+  const [devicePath, setDevicePath] = useState('');
   const [photoSeq, setPhotoSeq] = useState(0);
   const [lastServerUpdated, setLastServerUpdated] = useState('');
 
@@ -34,6 +35,7 @@ export const HallCamKiosk: React.FC = () => {
       setLanBaseUrl(cfg.lanBaseUrl || window.location.origin);
       setGreeting(cfg.greeting || '¡Hola! Muévete frente a la pantalla para interactuar');
       setShowClock(cfg.showClock ?? true);
+      setDevicePath(cfg.devicePath || '');
       setPhotoSeq(cfg.photoTriggerSeq || 0);
       if (cfg.updatedAt && cfg.updatedAt !== lastServerUpdated) {
         setLastServerUpdated(cfg.updatedAt);
@@ -65,6 +67,7 @@ export const HallCamKiosk: React.FC = () => {
           lanBaseUrl={lanBaseUrl}
           showClock={showClock}
           kioskMode
+          preferredDevice={devicePath}
           externalPhotoTriggerSeq={photoSeq}
           onModeCycle={setMode}
           onEffectCycle={setEffect}

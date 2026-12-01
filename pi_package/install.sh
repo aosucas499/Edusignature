@@ -41,7 +41,7 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
   git curl ca-certificates \
   python3 python3-venv python3-pip python3-psutil python3-dev sqlite3 \
   xserver-xorg xserver-xorg-legacy xinit xauth openbox unclutter x11-xserver-utils dbus-x11 kbd \
-  feh mpv avahi-daemon network-manager v4l-utils cec-utils bluez rfkill joystick
+  feh mpv ffmpeg avahi-daemon network-manager v4l-utils cec-utils bluez rfkill joystick
 
 DEBIAN_FRONTEND=noninteractive apt-get install -y bluez-tools || true
 
@@ -137,7 +137,7 @@ fi
 git config --system --add safe.directory "${INSTALL_DIR}/repo" 2>/dev/null || true
 
 cp -r "${INSTALL_DIR}/repo/pi_package/app/"* "${INSTALL_DIR}/app/"
-chmod 0755 "${INSTALL_DIR}/app/start_x11.sh" "${INSTALL_DIR}/app/configure_retroarch.sh" "${INSTALL_DIR}/app/configure_bluetooth.sh" "${INSTALL_DIR}/app/configure_samba.sh" "${INSTALL_DIR}/app/cec_control.sh"
+chmod 0755 "${INSTALL_DIR}/app/start_x11.sh" "${INSTALL_DIR}/app/configure_retroarch.sh" "${INSTALL_DIR}/app/configure_bluetooth.sh" "${INSTALL_DIR}/app/configure_samba.sh" "${INSTALL_DIR}/app/configure_webcam.sh" "${INSTALL_DIR}/app/cec_control.sh"
 
 echo "==> Configurando entorno virtual Python..."
 python3 -m venv --system-site-packages "${INSTALL_DIR}/venv"
@@ -215,6 +215,7 @@ find "${INSTALL_DIR}/media" -type d -exec chmod 0755 {} \;
 find "${INSTALL_DIR}/media" -type f -exec chmod 0644 {} \;
 bash "${INSTALL_DIR}/app/configure_bluetooth.sh"
 bash "${INSTALL_DIR}/app/configure_retroarch.sh"
+bash "${INSTALL_DIR}/app/configure_webcam.sh"
 
 for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
   if [[ -f "$boot_cfg" ]] && grep -qE '^[[:space:]]*hdmi_ignore_cec(_init)?=1' "$boot_cfg"; then

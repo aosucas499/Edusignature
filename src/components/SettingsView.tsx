@@ -9,6 +9,7 @@ interface SettingsViewProps {
   logs: AuditLogEntry[];
   onRefreshState: () => void;
   onRefreshAuth: () => void;
+  onOpenSambaPanel?: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -18,6 +19,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   logs,
   onRefreshState,
   onRefreshAuth,
+  onOpenSambaPanel,
   onNotify,
 }) => {
   const [form, setForm] = useState({
@@ -168,10 +170,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </label>
           </div>
 
-          <div className="pt-2 flex justify-end">
+          <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+            {onOpenSambaPanel ? (
+              <button
+                type="button"
+                onClick={onOpenSambaPanel}
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium whitespace-nowrap shrink-0"
+              >
+                Configurar usuario y contraseña Samba / SSH →
+              </button>
+            ) : (
+              <span />
+            )}
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium flex items-center gap-1.5"
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
               <Save className="w-3.5 h-3.5" />
               <span>Guardar configuración</span>

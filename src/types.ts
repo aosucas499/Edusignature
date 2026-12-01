@@ -1,4 +1,4 @@
-export type ContentType = 'web' | 'images' | 'video' | 'app' | 'standby';
+export type ContentType = 'web' | 'images' | 'video' | 'app' | 'standby' | 'webcam';
 
 export type RecurrenceMode = 'daily' | 'weekly' | 'dates';
 
@@ -68,7 +68,7 @@ export interface SystemSettings {
 export interface MediaAsset {
   name: string;
   relativePath: string;
-  category: 'images' | 'videos' | 'web';
+  category: 'images' | 'videos' | 'web' | 'roms';
   folder: string;
   isDirectory: boolean;
   sizeBytes: number;
@@ -169,3 +169,131 @@ export interface HealthCheckReport {
     detail: string;
   }>;
 }
+
+export interface ArchiveItemSummary {
+  identifier: string;
+  title: string;
+  creator: string;
+  year: string;
+  downloads: number;
+  collections: string[];
+  mediatype: string;
+}
+
+export interface ArchiveFileEntry {
+  name: string;
+  displayName: string;
+  ext: string;
+  sizeBytes: number;
+  format: string;
+  tooLarge: boolean;
+}
+
+export interface ArchiveImportJob {
+  id: string;
+  identifier: string;
+  consoleFolder: string;
+  status: 'running' | 'completed' | 'error';
+  createdAt: string;
+  totalFiles: number;
+  completedFiles: number;
+  currentFile: string | null;
+  currentBytes: number;
+  currentTotalBytes: number;
+  results: Array<{
+    fileName: string;
+    savedPath: string;
+    sizeBytes: number;
+    ok: boolean;
+    error?: string;
+  }>;
+  error: string | null;
+}
+
+export interface BluetoothControllerDevice {
+  mac: string;
+  name: string;
+  kind: 'ps3' | 'ps4' | 'gamepad' | 'other';
+  paired: boolean;
+  trusted: boolean;
+  connected: boolean;
+  batteryPercent?: number | null;
+  icon?: string;
+}
+
+export interface JoystickSlotInfo {
+  port: number;
+  device: string;
+  name: string;
+  kind: 'ps3' | 'ps4' | 'gamepad' | 'other';
+}
+
+export interface BluetoothStatus {
+  ok: boolean;
+  simulated?: boolean;
+  installed: boolean;
+  serviceActive: boolean;
+  rfkillBlocked: boolean;
+  adapterPresent: boolean;
+  adapterMac: string;
+  adapterName: string;
+  powered: boolean;
+  pairable: boolean;
+  discovering: boolean;
+  ps3ClassicBondedDisabled: boolean;
+  ps3UsbConnected: boolean;
+  devices: BluetoothControllerDevice[];
+  joystickSlots: JoystickSlotInfo[];
+  message?: string;
+}
+
+export type WebcamMode = 'mirror' | 'eyetoy' | 'presence' | 'photocall';
+
+export type WebcamEffect = 'natural' | 'pixel' | 'gameboy' | 'neon' | 'comic';
+
+export interface WebcamPublicConfig {
+  mode: WebcamMode;
+  effect: WebcamEffect;
+  greeting: string;
+  showClock: boolean;
+  photoTriggerSeq: number;
+  schoolName: string;
+  subtitle: string;
+  messages: string[];
+  logoPath: string;
+  lanBaseUrl: string;
+  hasWebcamDevice: boolean;
+  updatedAt: string;
+}
+
+export interface SambaUserInfo {
+  username: string;
+  uid: number;
+  kind: 'ssh' | 'service';
+  shell: string;
+  hasSambaPassword: boolean;
+  sambaEnabled: boolean;
+  inMediaShare: boolean;
+  inBackupsShare: boolean;
+}
+
+export interface SambaShareInfo {
+  name: string;
+  path: string;
+  configured: boolean;
+  validUsers: string[];
+  readOnly: boolean;
+}
+
+export interface SambaStatus {
+  ok: boolean;
+  simulated?: boolean;
+  installed: boolean;
+  serviceActive: boolean;
+  nmbdActive: boolean;
+  primarySshUser: string | null;
+  users: SambaUserInfo[];
+  shares: SambaShareInfo[];
+  message?: string;
+}
+

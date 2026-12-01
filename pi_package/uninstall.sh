@@ -8,7 +8,7 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 echo "==> Deteniendo y deshabilitando servicios EduSignage..."
-for svc in edusignage-web edusignage-scheduler edusignage-player edusignage-x11 edusignage-system-helper; do
+for svc in edusignage-web edusignage-scheduler edusignage-player edusignage-x11 edusignage-cec-boot edusignage-system-helper; do
   systemctl disable --now "${svc}.service" 2>/dev/null || true
   rm -f "/etc/systemd/system/${svc}.service"
 done
@@ -16,6 +16,8 @@ systemctl daemon-reload
 
 rm -f /etc/avahi/services/edusignage.service
 rm -f /etc/xdg/openbox/edusignage-xinitrc
+rm -f /etc/udev/rules.d/99-edusignage-gamepads.rules
+udevadm control --reload-rules 2>/dev/null || true
 
 for unit in display-manager lightdm greetd gdm3 sddm xdm getty@tty1 autologin@tty1; do
   systemctl unmask "${unit}.service" 2>/dev/null || true

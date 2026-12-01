@@ -1,7 +1,8 @@
-import { Edit2, Eye, Folder, FolderPlus, Trash2, Upload, X } from 'lucide-react';
+import { Download, Edit2, Eye, Folder, FolderPlus, Gamepad2, Globe, Trash2, Upload, X } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 import type { MediaAsset } from '../types';
 import { apiRequest, formatBytes } from '../utils/api';
+import { ArchiveRomModal } from './ArchiveRomModal';
 
 interface MediaViewProps {
   mdnsAddress: string;
@@ -14,7 +15,7 @@ export const MediaView: React.FC<MediaViewProps> = ({
   mediaRootSetting,
   onNotify,
 }) => {
-  const [category, setCategory] = useState<'images' | 'videos' | 'web'>('images');
+  const [category, setCategory] = useState<'images' | 'videos' | 'web' | 'roms'>('images');
   const [folder, setFolder] = useState('');
   const [items, setItems] = useState<MediaAsset[]>([]);
   const [loading, setLoading] = useState(false);
@@ -22,6 +23,7 @@ export const MediaView: React.FC<MediaViewProps> = ({
   const [previewItem, setPreviewItem] = useState<MediaAsset | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [renaming, setRenaming] = useState<{ oldPath: string; value: string } | null>(null);
+  const [archiveModalOpen, setArchiveModalOpen] = useState(false);
 
   const loadFiles = useCallback(async () => {
     setLoading(true);
@@ -127,6 +129,7 @@ export const MediaView: React.FC<MediaViewProps> = ({
                 { id: 'images', label: 'Imágenes (/images)' },
                 { id: 'videos', label: 'Vídeos (/videos)' },
                 { id: 'web', label: 'Recursos Web (/web)' },
+                { id: 'roms', label: 'ROMs RetroArch (/roms)' },
               ] as const
             ).map((c) => (
               <button
@@ -147,7 +150,7 @@ export const MediaView: React.FC<MediaViewProps> = ({
             ))}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-            Ruta Pi: {mediaRootSetting}/{category}{folder ? `/${folder}` : ''} · Samba: \\{mdnsAddress}\EduSignage-Media\{category}
+            Ruta Pi: {mediaRootSetting}/{category}{folder ? `/${folder}` : ''} · Samba: \\{mdnsAddress}\EduSignage-Media\{category} (y \EduSignage-Backups)
           </p>
         </div>
 
@@ -160,9 +163,9 @@ export const MediaView: React.FC<MediaViewProps> = ({
             className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
           />
 
-          <label className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+          <label className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
             <Upload className="w-3.5 h-3.5" />
-            <span>Subir archivos</span>
+            <span>{category === 'roms' ? 'Subir ROMs' : 'Subir archivos'}</span>
             <input
               type="file"
               multiple
@@ -171,14 +174,44 @@ export const MediaView: React.FC<MediaViewProps> = ({
                   ? '.jpg,.jpeg,.png,.webp,.gif,.svg'
                   : category === 'videos'
                   ? '.mp4,.mkv,.webm'
+                  : category === 'roms'
+                  ? '.zip,.7z,.nes,.fds,.sfc,.smc,.gb,.gbc,.gba,.md,.gen,.smd,.bin,.sms,.gg,.pce,.n64,.z64,.v64,.cue,.chd,.iso,.a26,.rom'
                   : '.html,.htm,.jpg,.png,.webp'
               }
               onChange={handleUpload}
               className="hidden"
             />
           </label>
+
+          {category === 'roms' && (
+            <button
+              type="button"
+              onClick={() => setArchiveModalOpen(true)}
+              className="px-4 py-2 rounded-lg border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Importar de Internet Archive</span>
+            </button>
+          )}
         </div>
       </section>
+
+      {category === 'roms' && (
+        <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/30 p-4 flex items-start gap-3 text-xs">
+          <Gamepad2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+          <div className="space-y-1 text-slate-700 dark:text-slate-300">
+            <p className="font-semibold text-indigo-900 dark:text-indigo-200">
+              Biblioteca local de RetroArch (Web y Samba)
+            </p>
+            <p>
+              Organiza tus juegos por consola creando subcarpetas (ej. <span className="font-mono">nes</span>,{' '}
+              <span className="font-mono">snes</span>, <span className="font-mono">megadrive</span>,{' '}
+              <span className="font-mono">gba</span>). RetroArch abre directamente{' '}
+              <span className="font-mono">{mediaRootSetting}/roms</span> al pulsar <strong>Cargar contenido</strong>.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Crear subcarpeta y breadcrumb de carpeta */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -367,12 +400,46 @@ export const MediaView: React.FC<MediaViewProps> = ({
                 />
               ) : previewItem.mimeType.startsWith('video/') ? (
                 <video src={previewItem.url} controls className="max-h-[68vh] w-full" />
-              ) : (
+              ) : previewItem.mimeType === 'text/html' ? (
                 <iframe src={previewItem.url} title={previewItem.name} className="w-full h-[65vh] bg-white rounded" />
+              ) : (
+                <div className="w-full p-8 text-center space-y-4 text-slate-200 text-xs">
+                  <Gamepad2 className="w-10 h-10 mx-auto text-indigo-400" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold">{previewItem.name}</p>
+                    <p className="font-mono text-slate-400">
+                      {mediaRootSetting}/{previewItem.category}/{previewItem.relativePath}
+                    </p>
+                    <p className="text-slate-400">
+                      Tamaño: {formatBytes(previewItem.sizeBytes)} · Permisos: {previewItem.permissions}
+                    </p>
+                  </div>
+                  <a
+                    href={previewItem.url}
+                    download={previewItem.name}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Descargar archivo</span>
+                  </a>
+                </div>
               )}
             </div>
           </div>
         </div>
+      )}
+
+      {archiveModalOpen && (
+        <ArchiveRomModal
+          mediaRootSetting={mediaRootSetting}
+          onClose={() => setArchiveModalOpen(false)}
+          onImported={(consoleFolder) => {
+            setCategory('roms');
+            setFolder(consoleFolder);
+            loadFiles();
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

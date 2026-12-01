@@ -180,15 +180,18 @@ async function detectBinaries(): Promise<HostTelemetry['binaries']> {
   if (cachedBinaries && now - lastBinCheck < 30000) {
     return cachedBinaries;
   }
-  const [chromium, firefox, feh, mpv, retroarch, smbd, avahi, xrandr] = await Promise.all([
+  const [chromium, firefox, feh, mpv, retroarch, smbd, avahi, xrandr, cecCtl, cecClient, bluetoothctl] = await Promise.all([
     checkBinary(['chromium-browser', 'chromium'], 'Usar solo bajo demanda; cerrar al cambiar contenido para liberar ~420 MB RAM'),
     checkBinary(['firefox-esr', 'firefox'], 'Opcional; requiere swap >= 1024 MB en RPi 3B de 1 GB RAM'),
     checkBinary(['feh'], 'Recomendado en RPi 3B para presentaciones (< 35 MB RAM)'),
     checkBinary(['mpv'], 'Eficiente para vídeo local H.264 MP4/MKV en VideoCore IV'),
     checkBinary(['retroarch'], 'Compatible en modo exclusivo tras cerrar el navegador'),
-    checkBinary(['smbd'], 'Comparte /opt/edusignage/media en red local Windows/macOS'),
+    checkBinary(['smbd'], 'Comparte /opt/edusignage/media y /backups en red local Windows/macOS'),
     checkBinary(['avahi-daemon'], 'Publica edusignage.local mediante mDNS sin DNS externo'),
     checkBinary(['xrandr'], 'Gestiona resolución y rotación sobre servidor X11/:0'),
+    checkBinary(['cec-ctl'], 'Control HDMI-CEC KMS moderno (paquete v4l-utils)'),
+    checkBinary(['cec-client'], 'Respaldo HDMI-CEC clásico (paquete cec-utils)'),
+    checkBinary(['bluetoothctl'], 'Emparejamiento de mandos PS3 y PS4 (paquete bluez)'),
   ]);
   cachedBinaries = {
     chromium,
@@ -199,6 +202,9 @@ async function detectBinaries(): Promise<HostTelemetry['binaries']> {
     smbd,
     avahi,
     xrandr,
+    cecCtl,
+    cecClient,
+    bluetoothctl,
   };
   lastBinCheck = now;
   return cachedBinaries;

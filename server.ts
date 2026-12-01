@@ -1,8 +1,10 @@
+import { execFile } from 'child_process';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import multer from 'multer';
 import path from 'path';
+import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -24,9 +26,34 @@ import {
   MEDIA_BASE_DIR,
   setSetting,
 } from './server/db.ts';
+import {
+  getArchiveImportJob,
+  listArchiveImportJobs,
+  listArchiveItemFiles,
+  searchArchiveRoms,
+  startArchiveImportJob,
+} from './server/archiveImporter.ts';
+import {
+  actionBluetoothServer,
+  BT_MAC_REGEX,
+  getBluetoothStatusServer,
+  scanBluetoothServer,
+  trustPs3UsbServer,
+} from './server/bluetooth.ts';
 import { createPiPackageTarStream, listPiPackageFiles } from './server/packageExport.ts';
+import { actionSambaServer, getSambaStatusServer, syncSambaCredentialsServer } from './server/samba.ts';
 import { signageEngine } from './server/scheduler.ts';
 import { collectHostTelemetry } from './server/telemetry.ts';
+import {
+  clearEphemeralPhoto,
+  detectLanIp,
+  getEphemeralPhoto,
+  getHallCamState,
+  hasPhysicalWebcamDevice,
+  saveEphemeralPhoto,
+  syncHallCamFromPlayerConfig,
+  updateHallCamState,
+} from './server/webcam.ts';
 import type {
   AuditLogEntry,
   AuthorizedApp,
@@ -296,6 +323,9 @@ app.delete('/api/schedules/:id', requireAuthIfEnabled, (req, res) => {
 // -----------------
 app.post('/api/player/play', requireAuthIfEnabled, (req, res) => {
   const { title, contentType, targetRef, config, durationMin } = req.body;
+  if (contentType === 'webcam') {
+    syncHallCamFromPlayerConfig(config);
+  }
   const state = signageEngine.triggerManualPlay({
     title: title || 'Reproducción Manual',
     contentType,
@@ -447,10 +477,18 @@ app.delete('/api/apps/:id', requireAuthIfEnabled, (req, res) => {
 // -----------------
 // MEDIA FILE MANAGER (Phase 5)
 // -----------------
-const ALLOWED_MEDIA_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg', '.mp4', '.mkv', '.webm', '.html', '.htm']);
+const ALLOWED_MEDIA_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg',
+  '.mp4', '.mkv', '.webm',
+  '.html', '.htm',
+  '.zip', '.7z', '.nes', '.fds', '.sfc', '.smc',
+  '.gb', '.gbc', '.gba', '.md', '.gen', '.smd',
+  '.bin', '.sms', '.gg', '.pce', '.n64', '.z64', '.v64',
+  '.cue', '.chd', '.iso', '.a26', '.rom',
+]);
 
 function resolveSafeMediaPath(category: string, relSub = ''): string {
-  if (!['images', 'videos', 'web'].includes(category)) {
+  if (!['images', 'videos', 'web', 'roms'].includes(category)) {
     throw new Error('Categoría multimedia no válida.');
   }
   const catRoot = path.join(MEDIA_BASE_DIR, category);
@@ -497,11 +535,11 @@ const uploadStorage = multer({
       cb(null, base);
     },
   }),
-  limits: { fileSize: 250 * 1024 * 1024 },
+  limits: { fileSize: 512 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (!ALLOWED_MEDIA_EXTS.has(ext)) {
-      cb(new Error(`Extensión no permitida por seguridad (${ext}). Solo imágenes, vídeos o HTML.`));
+      cb(new Error(`Extensión no permitida por seguridad (${ext}). Solo imágenes, vídeos, HTML o ROMs.`));
       return;
     }
     cb(null, true);
@@ -510,7 +548,7 @@ const uploadStorage = multer({
 
 app.get('/api/media', requireAuthIfEnabled, (req, res) => {
   try {
-    const category = String(req.query.category || 'images') as 'images' | 'videos' | 'web';
+    const category = String(req.query.category || 'images') as 'images' | 'videos' | 'web' | 'roms';
     const folder = String(req.query.folder || '');
     const targetDir = resolveSafeMediaPath(category, folder);
     if (!fs.existsSync(targetDir)) {
@@ -614,6 +652,62 @@ app.delete('/api/media', requireAuthIfEnabled, (req, res) => {
 });
 
 // -----------------
+// INTERNET ARCHIVE ROM IMPORTER (IAGL-style)
+// -----------------
+app.get('/api/roms/archive/search', requireAuthIfEnabled, async (req, res) => {
+  try {
+    const q = String(req.query.q || '');
+    const system = String(req.query.system || '');
+    const page = Number(req.query.page || 1);
+    const result = await searchArchiveRoms(q, system, page);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Error buscando en Internet Archive.' });
+  }
+});
+
+app.get('/api/roms/archive/files', requireAuthIfEnabled, async (req, res) => {
+  try {
+    const identifier = String(req.query.identifier || '').trim();
+    if (!identifier) {
+      res.status(400).json({ error: 'Identificador requerido.' });
+      return;
+    }
+    const detail = await listArchiveItemFiles(identifier);
+    res.json(detail);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Error listando archivos del ítem.' });
+  }
+});
+
+app.post('/api/roms/archive/import', requireAuthIfEnabled, async (req, res) => {
+  try {
+    const { identifier, consoleFolder, files } = req.body as {
+      identifier: string;
+      consoleFolder: string;
+      files: Array<{ name: string; sizeBytes?: number }>;
+    };
+    const job = await startArchiveImportJob({ identifier, consoleFolder, files });
+    res.status(202).json(job);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Error iniciando importación desde Internet Archive.' });
+  }
+});
+
+app.get('/api/roms/archive/jobs', requireAuthIfEnabled, (_req, res) => {
+  res.json(listArchiveImportJobs());
+});
+
+app.get('/api/roms/archive/jobs/:id', requireAuthIfEnabled, (req, res) => {
+  const job = getArchiveImportJob(String(req.params.id));
+  if (!job) {
+    res.status(404).json({ error: 'Trabajo de importación no encontrado.' });
+    return;
+  }
+  res.json(job);
+});
+
+// -----------------
 // SYSTEM OS ADMINISTRATION (Phase 7)
 // -----------------
 app.post('/api/system/service', requireAuthIfEnabled, (req, res) => {
@@ -707,6 +801,220 @@ app.post('/api/system/wifi/connect', requireAuthIfEnabled, (req, res) => {
   ).run(ssid.trim(), security || 'WPA2-PSK');
   addAuditLog('admin', 'network', 'info', `Perfil WiFi actualizado hacia SSID '${ssid.trim()}'.`);
   res.json({ ok: true, profiles: db.prepare('SELECT * FROM wifi_profiles ORDER BY connected DESC').all() });
+});
+
+app.post('/api/system/cec', requireAuthIfEnabled, async (req, res) => {
+  const action = String(req.body?.action || 'status').trim().toLowerCase();
+  if (!['on', 'off', 'status'].includes(action)) {
+    res.status(400).json({ error: 'Acción CEC inválida (usa on, off o status).' });
+    return;
+  }
+
+  const execFileAsync = promisify(execFile);
+  const cecScript = '/opt/edusignage/app/cec_control.sh';
+  if (fs.existsSync(cecScript)) {
+    try {
+      const { stdout } = await execFileAsync('/bin/bash', [cecScript, action], { timeout: 20000 });
+      const parsed = JSON.parse(stdout.trim().split('\n').pop() || '{}');
+      if (action === 'on' || action === 'off') {
+        addAuditLog('admin', 'cec', parsed.ok ? 'info' : 'warning', parsed.message || `HDMI-CEC ${action}`);
+      }
+      res.json(parsed);
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error ejecutando controlador HDMI-CEC.';
+      if (action === 'on' || action === 'off') {
+        addAuditLog('admin', 'cec', 'warning', msg);
+      }
+      res.json({ ok: false, action, engine: 'none', message: msg });
+      return;
+    }
+  }
+
+  const telemetry = await collectHostTelemetry(signageEngine.getServicesStatus());
+  const cecCtlInstalled = Boolean(telemetry.binaries.cecCtl?.installed);
+  const cecClientInstalled = Boolean(telemetry.binaries.cecClient?.installed);
+  const previewMsg =
+    action === 'on'
+      ? 'Señal HDMI-CEC de encendido y fuente activa simulada (en Raspberry Pi ejecuta cec-ctl / cec-client).'
+      : action === 'off'
+      ? 'Señal HDMI-CEC de apagado (Standby) simulada (en Raspberry Pi ejecuta cec-ctl --to 0 --standby).'
+      : 'Modo vista previa: v4l-utils (cec-ctl) y cec-utils (cec-client) se instalan automáticamente en la Raspberry Pi.';
+
+  if (action === 'on' || action === 'off') {
+    addAuditLog('admin', 'cec', 'info', previewMsg);
+  }
+
+  res.json({
+    ok: true,
+    simulated: true,
+    action,
+    engine: cecCtlInstalled ? 'cec-ctl' : cecClientInstalled ? 'cec-client' : 'preview',
+    device: '/dev/cec0',
+    physicalAddress: '1.0.0.0',
+    cecCtlInstalled,
+    cecClientInstalled,
+    message: previewMsg,
+  });
+});
+
+app.get('/api/system/bluetooth', requireAuthIfEnabled, async (_req, res) => {
+  try {
+    const status = await getBluetoothStatusServer();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Error consultando Bluetooth' });
+  }
+});
+
+app.post('/api/system/bluetooth/scan', requireAuthIfEnabled, async (req, res) => {
+  const duration = Math.max(5, Math.min(20, Number(req.body?.duration || 12)));
+  const status = await scanBluetoothServer(duration);
+  addAuditLog('admin', 'bluetooth', 'info', status.message || `Escaneo Bluetooth (${duration} s) completado.`);
+  res.json(status);
+});
+
+app.post('/api/system/bluetooth/action', requireAuthIfEnabled, async (req, res) => {
+  const mac = String(req.body?.mac || '').trim().toUpperCase();
+  const action = String(req.body?.action || '').trim().toLowerCase();
+  if (!BT_MAC_REGEX.test(mac)) {
+    res.status(400).json({ error: 'Dirección MAC Bluetooth inválida.' });
+    return;
+  }
+  if (!['pair', 'connect', 'disconnect', 'trust', 'remove'].includes(action)) {
+    res.status(400).json({ error: 'Acción Bluetooth no permitida.' });
+    return;
+  }
+  const result = await actionBluetoothServer(mac, action as 'pair' | 'connect' | 'disconnect' | 'trust' | 'remove');
+  addAuditLog('admin', 'bluetooth', result.ok ? 'info' : 'warning', result.message);
+  res.json(result);
+});
+
+app.post('/api/system/bluetooth/ps3-usb', requireAuthIfEnabled, async (_req, res) => {
+  const result = await trustPs3UsbServer();
+  addAuditLog('admin', 'bluetooth', result.ok ? 'info' : 'warning', result.message);
+  res.json(result);
+});
+
+app.get('/api/system/samba', requireAuthIfEnabled, async (_req, res) => {
+  try {
+    const status = await getSambaStatusServer();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Error consultando Samba' });
+  }
+});
+
+app.post('/api/system/samba/sync-credentials', requireAuthIfEnabled, async (req, res) => {
+  const target = String(req.body?.target || '').trim();
+  const password = String(req.body?.password || '');
+  const confirm = String(req.body?.confirmPassword ?? password);
+  const syncLinux = Boolean(req.body?.syncLinuxPassword);
+  if (password !== confirm) {
+    res.status(400).json({ error: 'Las contraseñas introducidas no coinciden.' });
+    return;
+  }
+  try {
+    const result = await syncSambaCredentialsServer(target, password, syncLinux);
+    addAuditLog('admin', 'samba', 'info', result.message || `Credenciales Samba actualizadas para '${target}'.`);
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Error configurando credenciales Samba';
+    addAuditLog('admin', 'samba', 'warning', msg);
+    res.status(400).json({ error: msg });
+  }
+});
+
+app.post('/api/system/samba/action', requireAuthIfEnabled, async (req, res) => {
+  const action = String(req.body?.action || '').trim().toLowerCase();
+  if (!['start', 'stop', 'restart', 'configure'].includes(action)) {
+    res.status(400).json({ error: 'Acción Samba no permitida.' });
+    return;
+  }
+  const result = await actionSambaServer(action as 'start' | 'stop' | 'restart' | 'configure');
+  addAuditLog('admin', 'samba', 'info', result.message || `Samba: ${action} ejecutado.`);
+  res.json(result);
+});
+
+app.get('/api/webcam/public-config', (req, res) => {
+  const standby = db.prepare('SELECT * FROM standby_config WHERE id = 1').get() as StandbyConfig;
+  const settings = getSettingsMap();
+  const camState = getHallCamState();
+  let messages: string[] = [];
+  try {
+    messages = JSON.parse(standby.messages_json || '[]') as string[];
+  } catch {
+    messages = [];
+  }
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || '');
+  const port = Number(process.env.PORT || settings.web_port || 3000);
+  const lanIp = detectLanIp();
+  const lanBaseUrl =
+    hostHeader && !hostHeader.startsWith('127.0.0.1') && !hostHeader.startsWith('localhost')
+      ? `${proto}://${hostHeader}`
+      : `http://${lanIp}:${port}`;
+
+  res.json({
+    ...camState,
+    schoolName: standby.school_name,
+    subtitle: standby.subtitle,
+    messages,
+    logoPath: standby.logo_path,
+    lanBaseUrl,
+    hasWebcamDevice: hasPhysicalWebcamDevice(),
+  });
+});
+
+app.post('/api/webcam/control', requireAuthIfEnabled, (req, res) => {
+  const next = updateHallCamState(req.body || {});
+  addAuditLog(
+    'admin',
+    'webcam',
+    'info',
+    `Hall Cam actualizada: modo=${next.mode}, filtro=${next.effect}${req.body?.triggerPhoto ? ' (disparo QR)' : ''}.`
+  );
+  broadcastWs('webcam:updated', next);
+  res.json(next);
+});
+
+app.post('/api/webcam/ephemeral', (req, res) => {
+  const settings = getSettingsMap();
+  const remoteIp = req.ip || req.socket.remoteAddress || '';
+  const isLoopback = remoteIp === '127.0.0.1' || remoteIp === '::1' || remoteIp === '::ffff:127.0.0.1';
+  if (settings.auth_enabled === 'true' && !isLoopback) {
+    const cookies = parseCookies(req.headers.cookie);
+    const session = verifyToken(cookies.edusignage_session);
+    if (!session) {
+      res.status(401).json({ error: 'Sesión requerida para captura remota.' });
+      return;
+    }
+  }
+  try {
+    const entry = saveEphemeralPhoto(String(req.body?.imageDataUrl || ''));
+    res.json(entry);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Error guardando captura en RAM.' });
+  }
+});
+
+app.get('/api/webcam/ephemeral/:token', (req, res) => {
+  const entry = getEphemeralPhoto(req.params.token);
+  if (!entry) {
+    res.status(404).send('La foto efímera ha caducado o fue purgada de la memoria RAM.');
+    return;
+  }
+  const ext = entry.mime === 'image/png' ? 'png' : 'jpg';
+  res.setHeader('Content-Type', entry.mime);
+  res.setHeader('Content-Disposition', `attachment; filename="edusignage-hall-cam.${ext}"`);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.send(entry.data);
+});
+
+app.delete('/api/webcam/ephemeral', requireAuthIfEnabled, (_req, res) => {
+  clearEphemeralPhoto();
+  res.json({ ok: true });
 });
 
 app.post('/api/system/power', requireAuthIfEnabled, (req, res) => {

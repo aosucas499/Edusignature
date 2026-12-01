@@ -43,10 +43,13 @@ fi
 
 REPO_DIR="${INSTALL_DIR}/repo"
 
-echo "==> Asegurando dependencias X11 sin escritorio (xorg, xinit, xauth, openbox, xserver-xorg-legacy, dbus-x11, kbd)..."
+echo "==> Asegurando dependencias X11, HDMI-CEC, Samba y Bluetooth (BlueZ/joystick)..."
 DEBIAN_FRONTEND=noninteractive apt-get install -y \
-  xserver-xorg xserver-xorg-legacy xinit xauth openbox unclutter x11-xserver-utils dbus-x11 kbd >/dev/null 2>&1 || true
+  xserver-xorg xserver-xorg-legacy xinit xauth openbox unclutter x11-xserver-utils dbus-x11 kbd \
+  v4l-utils cec-utils bluez rfkill joystick samba >/dev/null 2>&1 || true
+DEBIAN_FRONTEND=noninteractive apt-get install -y bluez-tools >/dev/null 2>&1 || true
 usermod -aG video,audio,render,tty,input edusignage 2>/dev/null || true
+usermod -aG bluetooth edusignage 2>/dev/null || true
 
 if [[ ! -f "${INSTALL_DIR}/backups/prev_default_target.txt" ]]; then
   systemctl get-default > "${INSTALL_DIR}/backups/prev_default_target.txt" 2>/dev/null || echo "multi-user.target" > "${INSTALL_DIR}/backups/prev_default_target.txt"
@@ -112,10 +115,52 @@ done
 echo "  - Limpieza de telemetría Chromium completada (${PMA_REMOVED} archivo(s) .pma purgados)."
 
 cp -r "${REPO_DIR}/pi_package/app/"* "${INSTALL_DIR}/app/"
-chmod 0755 "${INSTALL_DIR}/app/start_x11.sh"
+chmod 0755 "${INSTALL_DIR}/app/start_x11.sh" "${INSTALL_DIR}/app/configure_retroarch.sh" "${INSTALL_DIR}/app/configure_bluetooth.sh" "${INSTALL_DIR}/app/configure_samba.sh" "${INSTALL_DIR}/app/cec_control.sh"
 cp "${REPO_DIR}/pi_package/openbox/autostart" /etc/xdg/openbox/edusignage-xinitrc
 chmod 0755 /etc/xdg/openbox/edusignage-xinitrc
 "${INSTALL_DIR}/venv/bin/pip" install -r "${REPO_DIR}/pi_package/requirements.txt"
+
+bash "${INSTALL_DIR}/app/configure_bluetooth.sh"
+bash "${INSTALL_DIR}/app/configure_retroarch.sh"
+bash "${INSTALL_DIR}/app/configure_samba.sh"
+
+if [[ -t 0 ]] && command -v smbpasswd >/dev/null 2>&1 && command -v pdbedit >/dev/null 2>&1; then
+  SMB_SSH_USER="${SUDO_USER:-}"
+  if [[ -z "$SMB_SSH_USER" || "$SMB_SSH_USER" == "root" || "$SMB_SSH_USER" == "edusignage" ]]; then
+    SMB_SSH_USER="$(awk -F: '$3>=1000 && $3<65000 && $1!="nobody" && $7 !~ /(nologin|false)$/ {print $1; exit}' /etc/passwd || true)"
+  fi
+  HAS_SMB_PASS=false
+  if [[ -n "$SMB_SSH_USER" ]] && pdbedit -L 2>/dev/null | grep -q "^${SMB_SSH_USER}:"; then
+    HAS_SMB_PASS=true
+  fi
+  if [[ "$HAS_SMB_PASS" == "false" ]]; then
+    echo ""
+    read -r -p "¿Quieres fijar ahora tu contraseña Samba para '${SMB_SSH_USER:-usuario SSH}' y 'edusignage'? [s/N]: " OPT_UP_SMB
+    if [[ "${OPT_UP_SMB,,}" == "s" || "${OPT_UP_SMB,,}" == "y" ]]; then
+      read -r -s -p "Contraseña Samba (mín. 4 caracteres): " SMB_PASS_1
+      echo ""
+      read -r -s -p "Repite la contraseña Samba: " SMB_PASS_2
+      echo ""
+      if [[ -n "$SMB_PASS_1" && "$SMB_PASS_1" == "$SMB_PASS_2" && ${#SMB_PASS_1} -ge 4 ]]; then
+        printf '%s\n%s\n' "$SMB_PASS_1" "$SMB_PASS_1" | smbpasswd -s -a edusignage >/dev/null 2>&1 && smbpasswd -e edusignage >/dev/null 2>&1 || true
+        if [[ -n "$SMB_SSH_USER" ]]; then
+          printf '%s\n%s\n' "$SMB_PASS_1" "$SMB_PASS_1" | smbpasswd -s -a "$SMB_SSH_USER" >/dev/null 2>&1 && smbpasswd -e "$SMB_SSH_USER" >/dev/null 2>&1 || true
+        fi
+        read -r -p "¿Sincronizar esta misma clave también como contraseña SSH de Linux? [s/N]: " OPT_SYNC_SSH
+        if [[ "${OPT_SYNC_SSH,,}" == "s" || "${OPT_SYNC_SSH,,}" == "y" ]]; then
+          [[ -n "$SMB_SSH_USER" ]] && printf '%s:%s\n' "$SMB_SSH_USER" "$SMB_PASS_1" | chpasswd || true
+          usermod -s /bin/bash edusignage >/dev/null 2>&1 || true
+          printf 'edusignage:%s\n' "$SMB_PASS_1" | chpasswd || true
+        fi
+        systemctl restart smbd >/dev/null 2>&1 || true
+        echo "  - Acceso Samba actualizado para '${SMB_SSH_USER:-edusignage}' y 'edusignage'."
+      else
+        echo "  - Omitido: puedes configurarla en cualquier momento desde Sistema > Acceso Samba en el panel web."
+      fi
+      unset SMB_PASS_1 SMB_PASS_2
+    fi
+  fi
+fi
 
 if [[ "$BUILD_WEB" == "true" ]] && command -v npm >/dev/null 2>&1 && [[ -f "${REPO_DIR}/package.json" ]]; then
   echo "==> Recompilando interfaz web desde src/..."
@@ -131,12 +176,20 @@ elif [[ -f "${REPO_DIR}/pi_package/web/index.html" ]]; then
   cp -r "${REPO_DIR}/pi_package/web/"* "${INSTALL_DIR}/web/"
 fi
 
+for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
+  if [[ -f "$boot_cfg" ]] && grep -qE '^[[:space:]]*hdmi_ignore_cec(_init)?=1' "$boot_cfg"; then
+    cp "$boot_cfg" "${SNAP_DIR}/$(basename "$boot_cfg").bak"
+    sed -i -E 's/^[[:space:]]*(hdmi_ignore_cec(_init)?=1)/# \1 # Desbloqueado por EduSignage Pi HDMI-CEC/' "$boot_cfg"
+    echo "  - Desbloqueado HDMI-CEC en ${boot_cfg}."
+  fi
+done
+
 cp "${REPO_DIR}/pi_package/systemd/"*.service /etc/systemd/system/
 systemctl daemon-reload
 chown -R edusignage:edusignage "${INSTALL_DIR}/app" "${INSTALL_DIR}/web" "${INSTALL_DIR}/repo"
 
 echo "==> Habilitando servicios de EduSignage..."
-systemctl enable edusignage-system-helper.service edusignage-x11.service edusignage-web.service edusignage-player.service edusignage-scheduler.service
+systemctl enable edusignage-system-helper.service edusignage-x11.service edusignage-cec-boot.service edusignage-web.service edusignage-player.service edusignage-scheduler.service
 
 echo "==> Liberando HDMI de sesiones de escritorio previas y arrancando EduSignage..."
 for conflict_unit in lightdm greetd gdm3 sddm xdm display-manager getty@tty1 autologin@tty1; do
@@ -145,6 +198,7 @@ done
 
 systemctl restart edusignage-system-helper.service
 systemctl restart edusignage-x11.service
+systemctl start edusignage-cec-boot.service || true
 systemctl restart edusignage-web.service
 systemctl restart edusignage-player.service
 systemctl restart edusignage-scheduler.service
@@ -173,6 +227,14 @@ for svc in edusignage-system-helper edusignage-x11 edusignage-web edusignage-pla
     ALL_OK=false
   fi
 done
+
+CEC_BOOT_EN="$(systemctl is-enabled edusignage-cec-boot.service 2>/dev/null || true)"
+if [[ "$CEC_BOOT_EN" == "enabled" ]] && { command -v cec-ctl >/dev/null 2>&1 || command -v cec-client >/dev/null 2>&1; }; then
+  echo "  [OK] edusignage-cec-boot.service -> enabled (cec-ctl=$(command -v cec-ctl || echo no), cec-client=$(command -v cec-client || echo no))"
+else
+  echo "  [ERROR] HDMI-CEC no habilitado correctamente (enabled=${CEC_BOOT_EN:-no})"
+  ALL_OK=false
+fi
 
 X11_READY=false
 for _ in $(seq 1 15); do

@@ -21,10 +21,26 @@ from typing import Any, Optional
 
 import psutil
 from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from archive_importer import (
+    get_import_job as archive_get_job,
+    list_archive_item_files as archive_list_files,
+    list_import_jobs as archive_list_jobs,
+    search_archive_roms as archive_search,
+    start_import_job as archive_start_import,
+)
 from database import get_db, init_db
+from webcam_store import (
+    clear_ephemeral_photo,
+    get_ephemeral_photo,
+    get_hall_cam_state,
+    has_physical_webcam,
+    save_ephemeral_photo,
+    sync_from_player_config,
+    update_hall_cam_state,
+)
 
 app = FastAPI(title="EduSignage Pi", version="1.0.0")
 
@@ -35,10 +51,19 @@ HELPER_SOCKET = os.environ.get("EDUSIGNAGE_HELPER_SOCK", "/run/edusignage/syshel
 PLAYER_SOCKET = os.environ.get("EDUSIGNAGE_PLAYER_SOCK", "/run/edusignage/player.sock")
 STATE_FILE = "/run/edusignage/player_state.json"
 OVERRIDE_FILE = "/run/edusignage/manual_override.json"
+WAKE_SIGNAL_FILE = "/run/edusignage/wake_signal"
 SESSION_COOKIE = "edusignage_session"
 SESSION_SECRET = os.environ.get("EDUSIGNAGE_SECRET") or secrets.token_hex(32)
 
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".mp4", ".mkv", ".webm", ".html", ".htm"}
+ALLOWED_EXTENSIONS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg",
+    ".mp4", ".mkv", ".webm",
+    ".html", ".htm",
+    ".zip", ".7z", ".nes", ".fds", ".sfc", ".smc",
+    ".gb", ".gbc", ".gba", ".md", ".gen", ".smd",
+    ".bin", ".sms", ".gg", ".pce", ".n64", ".z64", ".v64",
+    ".cue", ".chd", ".iso", ".a26", ".rom",
+}
 SAFE_BINARY_RE = re.compile(r"^/(usr/bin|usr/local/bin|bin|opt|snap/bin)/[a-zA-Z0-9._\-/]+$")
 FORBIDDEN_SHELL_RE = re.compile(r"[;&|$><`\n\r]")
 
@@ -85,11 +110,11 @@ def read_cpu_temp() -> Optional[float]:
     return None
 
 
-def call_unix_socket(sock_path: str, payload: dict) -> dict:
+def call_unix_socket(sock_path: str, payload: dict, timeout: float = 12.0) -> dict:
     if not os.path.exists(sock_path):
         return {"ok": False, "error": f"Socket no disponible: {sock_path}"}
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(12.0)
+        s.settimeout(timeout)
         s.connect(sock_path)
         s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
         return json.loads(s.recv(65536).decode("utf-8"))
@@ -163,6 +188,9 @@ def collect_telemetry_sync(settings: dict[str, str]) -> dict[str, Any]:
         ("smbd", ["smbd"], "Compartición Samba en red local"),
         ("avahi", ["avahi-daemon"], "mDNS .local"),
         ("xrandr", ["xrandr"], "Resolución y orientación X11"),
+        ("cecCtl", ["cec-ctl"], "Control HDMI-CEC moderno (v4l-utils /dev/cec*)"),
+        ("cecClient", ["cec-client"], "Respaldo HDMI-CEC clásico (cec-utils)"),
+        ("bluetoothctl", ["bluetoothctl"], "Mandos PS3/PS4 Bluetooth (paquete bluez)"),
     ):
         found = next((shutil.which(n) for n in names if shutil.which(n)), None)
         binaries[key] = {"installed": bool(found), "path": found, "rpi3bNote": note}
@@ -218,15 +246,16 @@ def read_player_state() -> dict[str, Any]:
         try:
             raw = json.load(open(STATE_FILE, "r", encoding="utf-8"))
             item = raw.get("current_item") or {}
+            st = raw.get("status", "standby")
             return {
-                "status": raw.get("status", "standby"),
+                "status": st,
                 "source": item.get("source", "standby"),
                 "scheduleId": item.get("schedule_id"),
-                "title": item.get("name", "Pantalla de Espera"),
+                "title": item.get("name", "Pantalla detenida" if st == "stopped" else "Pantalla de Espera"),
                 "contentType": item.get("content_type", "standby"),
-                "targetRef": item.get("target_ref", "standby"),
-                "activeApp": item.get("content_type", "standby"),
-                "commandPreview": "DISPLAY=:0 (edusignage-player)",
+                "targetRef": item.get("target_ref", "stopped" if st == "stopped" else "standby"),
+                "activeApp": "Salida HDMI apagada (CEC Standby)" if st == "stopped" else item.get("content_type", "standby"),
+                "commandPreview": "cec-ctl --to 0 --standby && xset dpms force off" if st == "stopped" else "DISPLAY=:0 (edusignage-player)",
                 "config": item.get("config", {}),
                 "startedAt": datetime.fromtimestamp(raw.get("started_at") or time.time()).isoformat(),
                 "manualExpiresAt": None,
@@ -256,7 +285,7 @@ def read_player_state() -> dict[str, Any]:
 async def startup_event() -> None:
     await init_db()
     os.makedirs(BACKUP_DIR, mode=0o755, exist_ok=True)
-    for sub in ("images", "videos", "web"):
+    for sub in ("images", "videos", "web", "roms"):
         os.makedirs(os.path.join(MEDIA_ROOT, sub), mode=0o755, exist_ok=True)
 
 
@@ -427,37 +456,45 @@ async def delete_schedule(item_id: int, _user: str = Depends(require_auth)):
 @app.post("/api/player/play")
 async def play_manual(b: dict, _user: str = Depends(require_auth)):
     duration_min = int(b.get("durationMin") or 0)
+    ctype = b.get("contentType", "standby")
+    cfg = b.get("config") or {}
+    if ctype == "webcam":
+        sync_from_player_config(cfg)
     item = {
         "source": "manual",
         "schedule_id": None,
         "name": b.get("title", "Reproducción Manual"),
-        "content_type": b.get("contentType", "standby"),
+        "content_type": ctype,
         "target_ref": str(b.get("targetRef", "standby")),
-        "config": b.get("config") or {},
+        "config": cfg,
         "expires_at": time.time() + duration_min * 60 if duration_min > 0 else None,
     }
     os.makedirs(os.path.dirname(OVERRIDE_FILE), exist_ok=True)
     with open(OVERRIDE_FILE, "w", encoding="utf-8") as fh:
         json.dump(item, fh)
-    call_unix_socket(PLAYER_SOCKET, {"action": "play", "item": item})
+    call_unix_socket(PLAYER_SOCKET, {"action": "play", "item": item}, timeout=25.0)
     return read_player_state()
 
 
 @app.post("/api/player/stop")
 async def stop_player(_user: str = Depends(require_auth)):
-    call_unix_socket(PLAYER_SOCKET, {"action": "stop"})
+    call_unix_socket(PLAYER_SOCKET, {"action": "stop", "cec_off": True, "reason": "manual"}, timeout=22.0)
     return read_player_state()
 
 
 @app.post("/api/player/standby")
 async def standby_player(_user: str = Depends(require_auth)):
-    return await play_manual({"title": "Pantalla de Espera", "contentType": "standby", "targetRef": "standby"}, _user)
+    return await play_manual({"title": "Pantalla de Espera", "contentType": "standby", "targetRef": "standby", "wake_cec": True}, _user)
 
 
 @app.post("/api/player/resume-schedule")
 async def resume_schedule(_user: str = Depends(require_auth)):
     if os.path.exists(OVERRIDE_FILE):
         os.remove(OVERRIDE_FILE)
+    os.makedirs(os.path.dirname(WAKE_SIGNAL_FILE), exist_ok=True)
+    with open(WAKE_SIGNAL_FILE, "w", encoding="utf-8") as fh:
+        fh.write("1")
+    call_unix_socket(PLAYER_SOCKET, {"action": "wake"}, timeout=22.0)
     return read_player_state()
 
 
@@ -574,7 +611,7 @@ async def delete_app(app_id: int, _user: str = Depends(require_auth)):
 
 
 def _safe_media_dir(category: str, folder: str = "") -> str:
-    if category not in ("images", "videos", "web"):
+    if category not in ("images", "videos", "web", "roms"):
         raise HTTPException(status_code=400, detail="Categoría inválida")
     base = os.path.abspath(os.path.join(MEDIA_ROOT, category))
     clean_sub = folder.lstrip("/").replace("..", "")
@@ -660,6 +697,57 @@ async def delete_media(b: dict, _user: str = Depends(require_auth)):
     return {"ok": True}
 
 
+@app.get("/api/roms/archive/search")
+async def roms_archive_search(q: str = "", system: str = "", page: int = 1, _user: str = Depends(require_auth)):
+    try:
+        return await asyncio.to_thread(archive_search, q, system, page, MEDIA_ROOT)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/roms/archive/files")
+async def roms_archive_files(identifier: str = "", _user: str = Depends(require_auth)):
+    if not identifier.strip():
+        raise HTTPException(status_code=400, detail="Identificador requerido")
+    try:
+        return await asyncio.to_thread(archive_list_files, identifier.strip(), MEDIA_ROOT)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/roms/archive/import", status_code=202)
+async def roms_archive_import(b: dict, _user: str = Depends(require_auth)):
+    try:
+        job = archive_start_import(
+            str(b.get("identifier") or "").strip(),
+            str(b.get("consoleFolder") or "retro").strip(),
+            list(b.get("files") or []),
+            MEDIA_ROOT,
+        )
+        await add_audit_log(
+            "admin",
+            "media",
+            "info",
+            f"Importación Internet Archive iniciada ({job['identifier']} -> roms/{job['consoleFolder']}, {job['totalFiles']} ROMs).",
+        )
+        return job
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/roms/archive/jobs")
+async def roms_archive_jobs(_user: str = Depends(require_auth)):
+    return archive_list_jobs()
+
+
+@app.get("/api/roms/archive/jobs/{job_id}")
+async def roms_archive_job_detail(job_id: str, _user: str = Depends(require_auth)):
+    job = archive_get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Trabajo de importación no encontrado")
+    return job
+
+
 @app.post("/api/system/service")
 async def sys_service(b: dict, _user: str = Depends(require_auth)):
     return call_unix_socket(HELPER_SOCKET, {"op": "service_control", "params": {"service": b.get("unit"), "action": b.get("action")}})
@@ -709,12 +797,271 @@ async def sys_wifi_connect(b: dict, _user: str = Depends(require_auth)):
     return call_unix_socket(HELPER_SOCKET, {"op": "wifi_connect", "params": b})
 
 
+@app.post("/api/system/cec")
+async def sys_cec(b: dict, _user: str = Depends(require_auth)):
+    action = str(b.get("action", "status")).strip().lower()
+    if action not in ("on", "off", "status"):
+        raise HTTPException(status_code=400, detail="Acción CEC inválida (usa on, off o status)")
+    res = call_unix_socket(HELPER_SOCKET, {"op": "cec_power", "params": {"action": action}}, timeout=22.0)
+    if action in ("on", "off"):
+        level = "info" if res.get("ok") else "warning"
+        await add_audit_log(
+            "admin",
+            "cec",
+            level,
+            res.get("message") or f"Señal HDMI-CEC '{action}' ejecutada.",
+        )
+    return {
+        "ok": bool(res.get("ok")),
+        "action": action,
+        "engine": res.get("engine", "none"),
+        "device": res.get("device", ""),
+        "physicalAddress": res.get("physicalAddress", ""),
+        "cecCtlInstalled": bool(res.get("cecCtlInstalled", bool(shutil.which("cec-ctl")))),
+        "cecClientInstalled": bool(res.get("cecClientInstalled", bool(shutil.which("cec-client")))),
+        "message": res.get("message") or res.get("error") or res.get("stdout") or "Operación CEC completada.",
+    }
+
+
 @app.post("/api/system/power")
 async def sys_power(b: dict, _user: str = Depends(require_auth)):
     action = b.get("action")
     if action not in ("reboot", "shutdown"):
         raise HTTPException(status_code=400, detail="Acción inválida")
     return call_unix_socket(HELPER_SOCKET, {"op": action})
+
+
+BT_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+@app.get("/api/system/bluetooth")
+async def sys_bluetooth_status(_user: str = Depends(require_auth)):
+    res = await asyncio.to_thread(call_unix_socket, HELPER_SOCKET, {"op": "bt_status"}, 12.0)
+    if not res.get("ok") and "devices" not in res:
+        raise HTTPException(status_code=503, detail=res.get("error") or "Helper Bluetooth no disponible")
+    return res
+
+
+@app.post("/api/system/bluetooth/scan")
+async def sys_bluetooth_scan(b: Optional[dict] = None, _user: str = Depends(require_auth)):
+    duration = int((b or {}).get("duration", 12))
+    duration = max(5, min(20, duration))
+    res = await asyncio.to_thread(
+        call_unix_socket,
+        HELPER_SOCKET,
+        {"op": "bt_scan", "params": {"duration": duration}},
+        float(duration + 12),
+    )
+    await add_audit_log("admin", "bluetooth", "info" if res.get("ok") else "warning", res.get("message") or "Escaneo Bluetooth ejecutado.")
+    return res
+
+
+@app.post("/api/system/bluetooth/action")
+async def sys_bluetooth_action(b: dict, _user: str = Depends(require_auth)):
+    mac = str(b.get("mac", "")).strip().upper()
+    action = str(b.get("action", "")).strip().lower()
+    if not BT_MAC_RE.match(mac):
+        raise HTTPException(status_code=400, detail="Dirección MAC Bluetooth inválida")
+    if action not in ("pair", "connect", "disconnect", "trust", "remove"):
+        raise HTTPException(status_code=400, detail="Acción Bluetooth no permitida")
+    res = await asyncio.to_thread(
+        call_unix_socket,
+        HELPER_SOCKET,
+        {"op": "bt_action", "params": {"mac": mac, "action": action}},
+        30.0,
+    )
+    await add_audit_log(
+        "admin",
+        "bluetooth",
+        "info" if res.get("ok") else "warning",
+        res.get("message") or res.get("error") or f"Bluetooth {action} en {mac}",
+    )
+    if not res.get("ok") and "status" not in res:
+        raise HTTPException(status_code=400, detail=res.get("error") or "Error en operación Bluetooth")
+    return res
+
+
+@app.post("/api/system/bluetooth/ps3-usb")
+async def sys_bluetooth_ps3_usb(_user: str = Depends(require_auth)):
+    res = await asyncio.to_thread(call_unix_socket, HELPER_SOCKET, {"op": "bt_ps3_usb"}, 20.0)
+    await add_audit_log("admin", "bluetooth", "info" if res.get("ok") else "warning", res.get("message") or "Comprobación PS3 USB ejecutada.")
+    return res
+
+
+@app.get("/api/system/samba")
+async def sys_samba_status(_user: str = Depends(require_auth)):
+    res = await asyncio.to_thread(call_unix_socket, HELPER_SOCKET, {"op": "samba_status"}, 12.0)
+    if not res.get("ok") and "users" not in res:
+        raise HTTPException(status_code=503, detail=res.get("error") or "Helper Samba no disponible")
+    return res
+
+
+@app.post("/api/system/samba/sync-credentials")
+async def sys_samba_sync_credentials(b: dict, _user: str = Depends(require_auth)):
+    target = str((b or {}).get("target", "")).strip()
+    password = str((b or {}).get("password", ""))
+    confirm = str((b or {}).get("confirmPassword", password))
+    sync_linux = bool((b or {}).get("syncLinuxPassword", False))
+
+    if not target:
+        raise HTTPException(status_code=400, detail="Selecciona el usuario destino (SSH, edusignage o ambos).")
+    if len(password) < 4 or len(password) > 128:
+        raise HTTPException(status_code=400, detail="La contraseña debe tener entre 4 y 128 caracteres.")
+    if password != confirm:
+        raise HTTPException(status_code=400, detail="Las contraseñas introducidas no coinciden.")
+
+    res = await asyncio.to_thread(
+        call_unix_socket,
+        HELPER_SOCKET,
+        {
+            "op": "samba_sync_user",
+            "params": {"target": target, "password": password, "sync_linux": sync_linux},
+        },
+        30.0,
+    )
+    if not res.get("ok"):
+        await add_audit_log("admin", "samba", "warning", res.get("error") or f"Fallo configurando Samba para {target}.")
+        raise HTTPException(status_code=400, detail=res.get("error") or "Error configurando credenciales Samba")
+
+    db = await get_db()
+    try:
+        await db.execute(
+            "INSERT INTO system_settings (key, value) VALUES ('samba_enabled', 'true') ON CONFLICT(key) DO UPDATE SET value='true'"
+        )
+        await db.commit()
+    finally:
+        await db.close()
+
+    await add_audit_log(
+        "admin",
+        "samba",
+        "info",
+        res.get("message") or f"Credenciales Samba actualizadas para '{target}'.",
+    )
+    return res
+
+
+@app.post("/api/system/samba/action")
+async def sys_samba_action(b: dict, _user: str = Depends(require_auth)):
+    action = str((b or {}).get("action", "")).strip().lower()
+    if action not in ("start", "stop", "restart", "configure"):
+        raise HTTPException(status_code=400, detail="Acción Samba no permitida")
+
+    res = await asyncio.to_thread(
+        call_unix_socket,
+        HELPER_SOCKET,
+        {"op": "samba_toggle", "params": {"action": action}},
+        25.0,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error") or "Error ejecutando acción Samba")
+
+    if action in ("start", "stop"):
+        db = await get_db()
+        try:
+            await db.execute(
+                "INSERT INTO system_settings (key, value) VALUES ('samba_enabled', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                ("true" if action == "start" else "false",),
+            )
+            await db.commit()
+        finally:
+            await db.close()
+
+    await add_audit_log("admin", "samba", "info", res.get("message") or f"Samba: {action} ejecutado.")
+    return res
+
+
+@app.get("/api/webcam/public-config")
+async def webcam_public_config(request: Request):
+    db = await get_db()
+    try:
+        cur = await db.execute("SELECT * FROM standby_config WHERE id = 1")
+        standby_row = await cur.fetchone()
+        standby = dict(standby_row) if standby_row else {}
+    finally:
+        await db.close()
+    settings = await get_settings_map()
+    cam_state = get_hall_cam_state()
+    try:
+        msgs = json.loads(standby.get("messages_json") or "[]")
+    except Exception:
+        msgs = []
+
+    lan_ip = "127.0.0.1"
+    for name, addrs in psutil.net_if_addrs().items():
+        if name == "lo":
+            continue
+        ip = next((a.address for a in addrs if a.family == socket.AF_INET), None)
+        if ip:
+            lan_ip = ip
+            break
+
+    port = int(os.environ.get("EDUSIGNAGE_WEB_PORT", settings.get("web_port", "8080")))
+    req_host = request.headers.get("host") or ""
+    if req_host and not req_host.startswith("127.0.0.1") and not req_host.startswith("localhost"):
+        lan_base_url = f"{request.url.scheme}://{req_host}"
+    else:
+        lan_base_url = f"http://{lan_ip}:{port}"
+
+    return {
+        **cam_state,
+        "schoolName": standby.get("school_name", "EduSignage Pi"),
+        "subtitle": standby.get("subtitle", ""),
+        "messages": msgs if isinstance(msgs, list) else [],
+        "logoPath": standby.get("logo_path", ""),
+        "lanBaseUrl": lan_base_url,
+        "hasWebcamDevice": has_physical_webcam(),
+    }
+
+
+@app.post("/api/webcam/control")
+async def webcam_control(b: dict, _user: str = Depends(require_auth)):
+    nxt = update_hall_cam_state(b or {})
+    await add_audit_log(
+        "admin",
+        "webcam",
+        "info",
+        f"Hall Cam actualizada: modo={nxt['mode']}, filtro={nxt['effect']}{' (disparo QR)' if (b or {}).get('triggerPhoto') else ''}.",
+    )
+    return nxt
+
+
+@app.post("/api/webcam/ephemeral")
+async def webcam_upload_ephemeral(request: Request, b: dict, edusignage_session: Optional[str] = Cookie(default=None)):
+    settings = await get_settings_map()
+    client_host = request.client.host if request.client else ""
+    is_loopback = client_host in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+    if settings.get("auth_enabled") == "true" and not is_loopback:
+        if not verify_session(edusignage_session):
+            raise HTTPException(status_code=401, detail="Sesión requerida")
+    try:
+        return save_ephemeral_photo(str((b or {}).get("imageDataUrl", "")))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/webcam/ephemeral/{token}")
+async def webcam_download_ephemeral(token: str):
+    item = get_ephemeral_photo(token)
+    if not item:
+        raise HTTPException(status_code=404, detail="La foto efímera ha caducado o fue purgada de la memoria RAM.")
+    mime, data = item
+    ext = "png" if mime == "image/png" else "jpg"
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={
+            "Content-Disposition": f'attachment; filename="edusignage-hall-cam.{ext}"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.delete("/api/webcam/ephemeral")
+async def webcam_clear_ephemeral(_user: str = Depends(require_auth)):
+    clear_ephemeral_photo()
+    return {"ok": True}
 
 
 @app.put("/api/settings")
@@ -726,6 +1073,14 @@ async def update_settings(b: dict, _user: str = Depends(require_auth)):
         await db.commit()
     finally:
         await db.close()
+    if "samba_enabled" in b:
+        want = str(b.get("samba_enabled")).lower() == "true"
+        await asyncio.to_thread(
+            call_unix_socket,
+            HELPER_SOCKET,
+            {"op": "samba_toggle", "params": {"action": "start" if want else "stop"}},
+            20.0,
+        )
     return await get_settings_map()
 
 

@@ -25,7 +25,7 @@ async def init_db() -> None:
             CREATE TABLE IF NOT EXISTS schedules (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
-                content_type TEXT NOT NULL CHECK(content_type IN ('web','images','video','app','standby')),
+                content_type TEXT NOT NULL CHECK(content_type IN ('web','images','video','app','standby','webcam')),
                 target_ref TEXT NOT NULL,
                 config_json TEXT NOT NULL DEFAULT '{}',
                 start_time TEXT NOT NULL,
@@ -100,6 +100,37 @@ async def init_db() -> None:
             """
         )
 
+        cur = await db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='schedules'")
+        sched_row = await cur.fetchone()
+        if sched_row and sched_row["sql"] and "'webcam'" not in sched_row["sql"]:
+            await db.executescript(
+                """
+                BEGIN;
+                CREATE TABLE schedules_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    content_type TEXT NOT NULL CHECK(content_type IN ('web','images','video','app','standby','webcam')),
+                    target_ref TEXT NOT NULL,
+                    config_json TEXT NOT NULL DEFAULT '{}',
+                    start_time TEXT NOT NULL,
+                    end_time TEXT NOT NULL,
+                    days_of_week TEXT NOT NULL DEFAULT '1,2,3,4,5',
+                    start_date TEXT NOT NULL DEFAULT '',
+                    end_date TEXT NOT NULL DEFAULT '',
+                    recurrence_mode TEXT NOT NULL DEFAULT 'weekly',
+                    priority INTEGER NOT NULL DEFAULT 10,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    on_finish_action TEXT NOT NULL DEFAULT 'standby',
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                INSERT INTO schedules_new SELECT * FROM schedules;
+                DROP TABLE schedules;
+                ALTER TABLE schedules_new RENAME TO schedules;
+                COMMIT;
+                """
+            )
+            await db.commit()
+
         defaults = {
             "device_name": "EduSignage Hall Principal",
             "hostname": "edusignage",
@@ -134,7 +165,7 @@ async def init_db() -> None:
         row = await cur.fetchone()
         if row["c"] == 0:
             apps = [
-                ("RetroArch (Emulador Educativo)", "/usr/bin/retroarch", "--fullscreen", "fullscreen", 30, "standby", 1, "medium", 1, "Emulador ligero compatible con VideoCore IV"),
+                ("RetroArch (Emulador Educativo)", "/usr/bin/retroarch", "--fullscreen", "fullscreen", 30, "standby", 1, "medium", 1, "Emulador ligero compatible con VideoCore IV; lee ROMs desde /opt/edusignage/media/roms"),
                 ("Presentación feh (Carpeta Imágenes)", "/usr/bin/feh", "--fullscreen --auto-zoom --hide-pointer --slideshow-delay 8", "fullscreen", 60, "standby", 1, "low", 1, "Opción predeterminada (<35 MB RAM) para RPi 3B"),
                 ("Reproductor MPV Local", "/usr/bin/mpv", "--fs --no-osd-bar --hwdec=auto-safe", "fullscreen", 45, "standby", 1, "low", 1, "Reproducción de vídeo local H.264/MP4"),
                 ("Chromium Kiosco", "/usr/bin/chromium-browser", new_chromium_args, "fullscreen", 120, "standby", 1, "high", 1, "Navegador web kiosco sin métricas/volcados (se cierra al cambiar)"),

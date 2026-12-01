@@ -67,10 +67,11 @@ Para garantizar que el panel de administración siga siempre accesible aunque un
   - **Páginas Web**: Chromium o Firefox ESR en modo kiosco, zoom, refresco periódico y desactivación de salvapantallas.
   - **Imágenes (`feh`)**: opción recomendada de muy bajo consumo (`< 35 MB` RAM) con intervalos, orden aleatorio/secuencial, subcarpetas y ajuste de proporciones.
   - **Vídeos (`mpv`)**: reproducción local MP4/MKV/WebM a pantalla completa con decodificación segura para VideoCore IV y control de volumen.
-  - **Aplicaciones Linux y RetroArch**: lanzamiento a pantalla completa con duración configurable y retorno automático al planificador.
+  - **Aplicaciones Linux y RetroArch**: lanzamiento a pantalla completa con duración configurable, núcleos ligeros `libretro` preconfigurados, carpeta local de ROMs (`/opt/edusignage/media/roms`) y soporte plug-and-play de **mandos Bluetooth PS3 (DualShock 3) y PS4 (DualShock 4)** con vibración y atajos (`Select+Start` para salir, `L3+R3` o `Select+PS` para menú).
+  - **Hall Cam Interactiva (Webcam USB en el hall)**: experiencia interactiva 100 % en vivo y en memoria (sin grabar vídeo ni guardar fotos en la tarjeta SD) con **Espejo Mágico** (filtros retro y partículas), **Mini-juego corporal estilo EyeToy**, **Detector de presencia** con saludo automático y **Photocall QR** efímero en RAM (90 s), programable en horario o desde el acceso rápido.
   - **Pantalla de espera institucional**: logotipo del centro, reloj, fecha y mensajes rotativos configurables.
-- **Gestor multimedia + Samba**: subida de archivos, creación de carpetas, renombrado, vista previa y acceso directo desde Windows/macOS mediante recurso compartido `\\edusignage.local\EduSignage-Media`.
-- **Administración de Raspberry Pi OS**: activación de SSH, hostname/mDNS, escaneo y conexión WiFi, resolución/rotación HDMI (`xrandr`), zona horaria, configuración de Swap, visor de procesos y logs, copias de seguridad JSON/SQLite y comprobación integral de salud.
+- **Gestor multimedia + Samba + Internet Archive**: subida de archivos (imágenes, vídeos, recursos web y ROMs de RetroArch), importación directa de ROMs desde **Internet Archive** (`archive.org`) organizadas por consola en `/media/roms/<consola>`, creación de carpetas, renombrado, vista previa y acceso directo desde Windows/macOS mediante recursos compartidos `\\edusignage.local\EduSignage-Media` y `\\edusignage.local\EduSignage-Backups` con credenciales sincronizables (usuario SSH y `edusignage`) desde **Sistema**.
+- **Administración de Raspberry Pi OS, Bluetooth y HDMI-CEC**: activación de SSH, hostname/mDNS, escaneo y conexión WiFi, emparejamiento de **mandos Bluetooth PS3 y PS4** desde la pestaña **Sistema**, resolución/rotación HDMI (`xrandr`), encendido automático de TV y cambio a entrada HDMI al arrancar mediante **HDMI-CEC** (`v4l-utils` `cec-ctl` con respaldo automático `cec-utils` `cec-client`), apagado/encendido desde el planificador y panel web, zona horaria, Swap, visor de procesos y logs, copias de seguridad JSON/SQLite y comprobación integral de salud.
 
 ---
 
@@ -96,8 +97,8 @@ sudo ./install.sh
 
 ### Qué realiza `install.sh` automáticamente
 1. Detecta la arquitectura (`armv7l` / `aarch64`) y versión de Raspberry Pi OS.
-2. Instala únicamente las dependencias ligeras necesarias (`xserver-xorg`, `xserver-xorg-legacy`, `xinit`, `xauth`, `openbox`, `unclutter`, `x11-xserver-utils`, `dbus-x11`, `kbd`, `feh`, `mpv`, `chromium`, `python3-venv`, `sqlite3`, `avahi-daemon` y opcionalmente `firefox-esr`, `retroarch` y `samba`).
-3. Crea el usuario de servicio sin privilegios `edusignage` (con acceso a `video`, `audio`, `render`, `input`, `tty`) y la estructura `/opt/edusignage/{app,web,data,media,backups,logs}`.
+2. Instala únicamente las dependencias ligeras necesarias (`xserver-xorg`, `xserver-xorg-legacy`, `xinit`, `xauth`, `openbox`, `unclutter`, `x11-xserver-utils`, `dbus-x11`, `kbd`, `feh`, `mpv`, `chromium`, `v4l-utils`, `cec-utils`, `bluez`, `rfkill`, `joystick`, `python3-venv`, `sqlite3`, `avahi-daemon` y opcionalmente `firefox-esr`, `retroarch` y `samba`).
+3. Crea el usuario de servicio sin privilegios `edusignage` (con acceso a `video`, `audio`, `render`, `input`, `bluetooth`, `tty`), configura BlueZ (`ClassicBondedOnly=false` para DualShock 3) + reglas `udev` para mandos PS3/PS4 y la estructura `/opt/edusignage/{app,web,data,media,backups,logs}`.
 4. Configura `/etc/X11/Xwrapper.config` y enmascara de forma reversible `lightdm`/`display-manager`/`greetd` y `getty@tty1` (si usas Raspberry Pi OS with Desktop) para ceder la salida HDMI (`vt1`, `DISPLAY=:0`) a Openbox sin escritorio ni barra de tareas.
 5. Configura **1024 MB de Swap** para garantizar estabilidad en Raspberry Pi 3B de 1 GB de RAM.
 6. Despliega la interfaz web precompilada (sin necesidad de instalar Node.js ni compilar paquetes `npm` en la Raspberry Pi), prepara el entorno virtual Python e instala los 5 servicios `systemd` con arranque automático directo en pantalla (si modificas `src/`, puedes recompilar con `sudo ./install.sh --build-web`).

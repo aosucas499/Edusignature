@@ -23,6 +23,8 @@ logging.basicConfig(
 logger = logging.getLogger("edusignage.player")
 
 PLAYER_SOCKET = os.environ.get("EDUSIGNAGE_PLAYER_SOCK", "/run/edusignage/player.sock")
+HELPER_SOCKET = os.environ.get("EDUSIGNAGE_HELPER_SOCK", "/run/edusignage/syshelper.sock")
+CEC_SCRIPT = "/opt/edusignage/app/cec_control.sh"
 STATE_FILE = "/run/edusignage/player_state.json"
 DB_PATH = os.environ.get("EDUSIGNAGE_DB", "/opt/edusignage/data/edusignage.db")
 DISPLAY = os.environ.get("DISPLAY", ":0")
@@ -46,6 +48,7 @@ class ExclusivePlayer:
         self.proc: Optional[subprocess.Popen] = None
         self.current_item: Optional[dict] = None
         self.started_at: float = 0.0
+        self.screen_powered_off: bool = False
         self.lock = asyncio.Lock()
 
     def _env(self) -> dict:
@@ -102,13 +105,56 @@ class ExclusivePlayer:
 
     def _disable_screensaver(self) -> None:
         env = self._env()
+        xset_bin = shutil.which("xset")
+        if not xset_bin:
+            return
         for cmd in (
-            ["xset", "-display", DISPLAY, "s", "off"],
-            ["xset", "-display", DISPLAY, "-dpms"],
-            ["xset", "-display", DISPLAY, "s", "noblank"],
+            [xset_bin, "-display", DISPLAY, "s", "off"],
+            [xset_bin, "-display", DISPLAY, "-dpms"],
+            [xset_bin, "-display", DISPLAY, "s", "noblank"],
         ):
-            if shutil.which("xset"):
-                subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _set_dpms(self, enabled: bool) -> None:
+        xset_bin = shutil.which("xset")
+        if not xset_bin:
+            return
+        env = self._env()
+        if enabled:
+            subprocess.run([xset_bin, "-display", DISPLAY, "dpms", "force", "on"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._disable_screensaver()
+        else:
+            subprocess.run([xset_bin, "-display", DISPLAY, "+dpms"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([xset_bin, "-display", DISPLAY, "dpms", "force", "off"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _cec_power(self, action: str) -> dict:
+        if os.path.exists(HELPER_SOCKET):
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(20.0)
+                    sock.connect(HELPER_SOCKET)
+                    sock.sendall((json.dumps({"op": "cec_power", "params": {"action": action}}) + "\n").encode("utf-8"))
+                    raw = sock.recv(65536).decode("utf-8").strip()
+                    if raw:
+                        res = json.loads(raw)
+                        if res.get("ok"):
+                            logger.info("HDMI-CEC (%s): %s", action, res.get("message") or "OK")
+                        else:
+                            logger.warning("HDMI-CEC (%s) sin respuesta: %s", action, res.get("message") or res.get("error"))
+                        return res
+            except Exception as exc:
+                logger.warning("No se pudo contactar syshelper para CEC (%s): %s", action, exc)
+
+        if os.path.exists(CEC_SCRIPT):
+            try:
+                proc = subprocess.run(["/bin/bash", CEC_SCRIPT, action], capture_output=True, text=True, timeout=20)
+                out = proc.stdout.strip()
+                if out:
+                    return json.loads(out.splitlines()[-1])
+                return {"ok": proc.returncode == 0}
+            except Exception as exc:
+                logger.warning("Error ejecutando %s (%s): %s", CEC_SCRIPT, action, exc)
+        return {"ok": False, "error": "CEC no disponible"}
 
     def _stop_current(self) -> None:
         if self.proc and self.proc.poll() is None:
@@ -274,6 +320,24 @@ class ExclusivePlayer:
                         args.append(flag)
             return [binary, *args]
 
+        if ctype == "webcam":
+            chromium = shutil.which("chromium-browser") or shutil.which("chromium")
+            if not chromium:
+                raise RuntimeError("Chromium no está instalado para el modo Hall Cam (webcam)")
+            port = os.environ.get("EDUSIGNAGE_WEB_PORT", "8080")
+            from urllib.parse import urlencode
+            qs = urlencode({
+                "mode": str(cfg.get("mode", "mirror")),
+                "effect": str(cfg.get("effect", "pixel")),
+            })
+            return [
+                chromium,
+                *self._chromium_base_flags(),
+                "--use-fake-ui-for-media-stream",
+                "--autoplay-policy=no-user-gesture-required",
+                f"--app=http://127.0.0.1:{port}/hall-cam?{qs}",
+            ]
+
         chromium = shutil.which("chromium-browser") or shutil.which("chromium")
         if chromium:
             port = os.environ.get("EDUSIGNAGE_WEB_PORT", "8080")
@@ -330,11 +394,18 @@ class ExclusivePlayer:
                 self._write_state("error", err)
                 return {"ok": False, "error": err}
 
-            if item.get("content_type", "standby") == "standby":
+            if item.get("content_type", "standby") in ("standby", "webcam"):
                 port = int(os.environ.get("EDUSIGNAGE_WEB_PORT", "8080"))
                 await self._wait_for_web(port)
 
-            self._disable_screensaver()
+            needs_wake = self.screen_powered_off or self.current_item is None or bool(item.get("wake_cec"))
+            if needs_wake:
+                self._set_dpms(True)
+                await asyncio.to_thread(self._cec_power, "on")
+                self.screen_powered_off = False
+            else:
+                self._disable_screensaver()
+
             self.current_item = item
             try:
                 cmd = self._build_command(item)
@@ -356,12 +427,29 @@ class ExclusivePlayer:
                 self._write_state("error", str(exc))
                 return {"ok": False, "error": str(exc)}
 
-    async def stop(self) -> dict:
+    async def stop(self, cec_off: bool = True, reason: str = "manual") -> dict:
         async with self.lock:
             self._stop_current()
-            self.current_item = None
+            self._set_dpms(False)
+            if cec_off:
+                await asyncio.to_thread(self._cec_power, "off")
+                self.screen_powered_off = True
+            self.current_item = {
+                "source": "schedule" if reason == "blank_screen" else "manual",
+                "name": "Salida HDMI apagada (CEC Standby)" if cec_off else "Pantalla detenida manualmente",
+                "content_type": "standby",
+                "target_ref": "stopped",
+                "config": {"reason": reason, "cec_off": cec_off},
+            }
             self._write_state("stopped")
             return {"ok": True}
+
+    async def wake(self) -> dict:
+        async with self.lock:
+            self._set_dpms(True)
+            res = await asyncio.to_thread(self._cec_power, "on")
+            self.screen_powered_off = False
+            return {"ok": True, "cec": res}
 
     async def watchdog_loop(self) -> None:
         while True:
@@ -392,7 +480,12 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         if action == "play":
             res = await player.play(req.get("item", {}))
         elif action == "stop":
-            res = await player.stop()
+            res = await player.stop(
+                cec_off=bool(req.get("cec_off", True)),
+                reason=str(req.get("reason", "manual")),
+            )
+        elif action == "wake":
+            res = await player.wake()
         else:
             res = {"ok": False, "error": "Acción no reconocida"}
         writer.write((json.dumps(res) + "\n").encode("utf-8"))

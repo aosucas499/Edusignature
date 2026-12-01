@@ -14,6 +14,7 @@ class SignageEngine {
     expiresAt: number | null;
     actor: string;
   } | null = null;
+  private lastMatchedRule: ScheduleRule | null = null;
 
   private serviceStartTimes: Record<string, number> = {
     'edusignage-web': Date.now(),
@@ -144,6 +145,7 @@ class SignageEngine {
       actor: params.actor || 'admin',
     };
 
+    this.lastMatchedRule = null;
     addAuditLog(
       params.actor || 'admin',
       'player',
@@ -156,7 +158,8 @@ class SignageEngine {
 
   stopManualAndReturnToSchedule(actor = 'admin'): PlayerState {
     this.manualOverride = null;
-    addAuditLog(actor, 'player', 'info', 'Reproducción manual detenida; devolviendo control al planificador.');
+    this.lastMatchedRule = null;
+    addAuditLog(actor, 'player', 'info', 'Reproducción manual detenida; devolviendo control al planificador y reactivando TV (CEC).');
     this.evaluateNow('manual-clear');
     return this.playerState;
   }
@@ -171,8 +174,9 @@ class SignageEngine {
   }
 
   stopDisplayOutput(actor = 'admin'): PlayerState {
+    this.lastMatchedRule = null;
     this.manualOverride = {
-      title: 'Salida de Pantalla Detenida',
+      title: 'Salida HDMI apagada (CEC Standby)',
       contentType: 'standby',
       targetRef: 'stopped',
       config: {},
@@ -186,15 +190,15 @@ class SignageEngine {
       title: 'Pantalla detenida manualmente',
       contentType: 'standby',
       targetRef: 'stopped',
-      activeApp: 'Ninguna (DISPLAY=:0 libre)',
-      commandPreview: 'pkill -f chromium && pkill -f feh && pkill -f mpv',
+      activeApp: 'Salida HDMI apagada (CEC Standby)',
+      commandPreview: 'cec-ctl --to 0 --standby && xset dpms force off',
       config: {},
       startedAt: new Date().toISOString(),
       manualExpiresAt: null,
       exclusiveLockOwner: 'edusignage-player (inactivo)',
       lastError: null,
     };
-    addAuditLog(actor, 'player', 'info', 'Reproductor gráfico detenido manualmente.');
+    addAuditLog(actor, 'player', 'info', 'Reproductor gráfico detenido manualmente y señal CEC Standby enviada.');
     this.broadcast('player:changed', this.playerState);
     return this.playerState;
   }
@@ -267,6 +271,16 @@ class SignageEngine {
       return {
         activeApp: app.name,
         commandPreview: `${app.binary_path} ${app.args}`.trim(),
+        error: null,
+      };
+    }
+
+    if (contentType === 'webcam') {
+      const mode = String(config.mode || 'mirror');
+      const effect = String(config.effect || 'pixel');
+      return {
+        activeApp: 'Hall Cam Interactiva (Webcam USB en vivo)',
+        commandPreview: `/usr/bin/chromium-browser --kiosk --use-fake-ui-for-media-stream --app=http://127.0.0.1:8080/hall-cam?mode=${mode}&effect=${effect}`,
         error: null,
       };
     }
@@ -358,6 +372,7 @@ class SignageEngine {
 
     let nextState: PlayerState;
     if (matched) {
+      this.lastMatchedRule = matched;
       let cfg: Record<string, unknown> = {};
       try {
         cfg = JSON.parse(matched.config_json || '{}');
@@ -382,6 +397,23 @@ class SignageEngine {
         manualExpiresAt: null,
         exclusiveLockOwner: 'edusignage-player (DISPLAY=:0)',
         lastError: resolved.error,
+      };
+    } else if (this.lastMatchedRule?.on_finish_action === 'blank_screen') {
+      nextState = {
+        status: 'stopped',
+        source: 'schedule',
+        scheduleId: null,
+        title: 'Pantalla apagada (CEC Standby)',
+        contentType: 'standby',
+        targetRef: 'stopped',
+        activeApp: 'Salida HDMI apagada (CEC Standby)',
+        commandPreview: 'cec-ctl --to 0 --standby && xset dpms force off',
+        config: { reason: 'blank_screen' },
+        startedAt:
+          this.playerState.status === 'stopped' ? this.playerState.startedAt : new Date().toISOString(),
+        manualExpiresAt: null,
+        exclusiveLockOwner: 'edusignage-player (inactivo)',
+        lastError: null,
       };
     } else {
       const standby = db.prepare('SELECT * FROM standby_config WHERE id = 1').get() as StandbyConfig;

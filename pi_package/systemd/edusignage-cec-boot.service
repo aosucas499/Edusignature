@@ -1,0 +1,13 @@
+[Unit]
+Description=EduSignage Pi - Encendido automático de TV por HDMI-CEC al arrancar
+After=systemd-udev-settle.service edusignage-x11.service
+Wants=edusignage-x11.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 20); do [ -e /dev/cec0 ] || [ -e /dev/cec1 ] && break; sleep 0.5; done; true'
+ExecStart=/bin/bash /opt/edusignage/app/cec_control.sh on --boot
+RemainAfterExit=no
+
+[Install]
+WantedBy=multi-user.target

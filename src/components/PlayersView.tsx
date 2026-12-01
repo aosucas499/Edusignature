@@ -1,7 +1,8 @@
-import { Film, Globe, Image as ImageIcon, Monitor, Play, Save } from 'lucide-react';
+import { Camera, Film, Globe, Image as ImageIcon, Monitor, Play, Save } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
-import type { HostTelemetry, MediaAsset, StandbyConfig } from '../types';
+import type { HostTelemetry, MediaAsset, StandbyConfig, WebcamEffect, WebcamMode, WebcamPublicConfig } from '../types';
 import { apiRequest } from '../utils/api';
+import { HallCamStage } from './HallCamStage';
 
 interface PlayersViewProps {
   telemetry: HostTelemetry | null;
@@ -10,7 +11,7 @@ interface PlayersViewProps {
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
-type PlayerTab = 'web' | 'images' | 'video' | 'standby';
+type PlayerTab = 'web' | 'images' | 'video' | 'standby' | 'webcam';
 
 export const PlayersView: React.FC<PlayersViewProps> = ({
   telemetry,
@@ -74,12 +75,37 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
     theme: standby.theme,
   });
 
+  const [webcamCfg, setWebcamCfg] = useState<{
+    mode: WebcamMode;
+    effect: WebcamEffect;
+    greeting: string;
+    showClock: boolean;
+  }>({
+    mode: 'mirror',
+    effect: 'pixel',
+    greeting: '¡Hola! Muévete frente a la pantalla para interactuar',
+    showClock: true,
+  });
+  const [webcamMeta, setWebcamMeta] = useState<WebcamPublicConfig | null>(null);
+  const [webcamPhotoSeq, setWebcamPhotoSeq] = useState(0);
+
   useEffect(() => {
     apiRequest<MediaAsset[]>('/api/media?category=images')
       .then((items) => setImagesList(items.filter((i) => !i.isDirectory)))
       .catch(() => {});
     apiRequest<MediaAsset[]>('/api/media?category=videos')
       .then((items) => setVideosList(items.filter((i) => !i.isDirectory)))
+      .catch(() => {});
+    apiRequest<WebcamPublicConfig>('/api/webcam/public-config')
+      .then((cfg) => {
+        setWebcamMeta(cfg);
+        setWebcamCfg({
+          mode: cfg.mode,
+          effect: cfg.effect,
+          greeting: cfg.greeting,
+          showClock: cfg.showClock,
+        });
+      })
       .catch(() => {});
   }, []);
 
@@ -93,7 +119,7 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
 
   const launchNow = async (
     title: string,
-    contentType: 'web' | 'images' | 'video' | 'standby',
+    contentType: 'web' | 'images' | 'video' | 'standby' | 'webcam',
     targetRef: string,
     config: Record<string, unknown>
   ) => {
@@ -150,6 +176,7 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
             { id: 'images', label: 'Imágenes (feh)', icon: ImageIcon },
             { id: 'video', label: 'Vídeos (mpv)', icon: Film },
             { id: 'standby', label: 'Pantalla de Espera', icon: Monitor },
+            { id: 'webcam', label: 'Hall Cam (Webcam)', icon: Camera },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -607,6 +634,148 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
                 {standbyForm.messagesText.split('\n').filter(Boolean)[0] || 'Sin mensajes configurados'}
               </div>
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* TAB E: HALL CAM INTERACTIVA (WEBCAM EN VIVO SIN GRABACIÓN) */}
+      {tab === 'webcam' && (
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 text-xs">
+            <div className="space-y-1">
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                Hall Cam Interactiva (100 % en memoria)
+              </h3>
+              <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
+                Experiencias en vivo para el televisor del hall con webcam USB: Espejo Mágico, mini-juego corporal EyeToy, saludo por presencia y Photocall con descarga local QR efímera en RAM.
+              </p>
+            </div>
+
+            <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800 pb-3">
+              Cámara USB en Pi: {webcamMeta?.hasWebcamDevice ? 'Detectada (/dev/video*)' : 'Pendiente / Simulador activo'} · Almacenamiento en SD: 0 bytes
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Experiencia interactiva
+              </label>
+              <select
+                value={webcamCfg.mode}
+                onChange={(e) => setWebcamCfg({ ...webcamCfg, mode: e.target.value as WebcamMode })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                <option value="mirror">Espejo Mágico Retro y Partículas</option>
+                <option value="eyetoy">Mini-juego corporal estilo EyeToy</option>
+                <option value="presence">Detector de presencia y saludo del hall</option>
+                <option value="photocall">Photocall de eventos con QR efímero (90 s RAM)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Filtro visual
+              </label>
+              <select
+                value={webcamCfg.effect}
+                onChange={(e) => setWebcamCfg({ ...webcamCfg, effect: e.target.value as WebcamEffect })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              >
+                <option value="pixel">Pixel-Art 8-bit</option>
+                <option value="gameboy">GameBoy Retro</option>
+                <option value="neon">Arcade Neón</option>
+                <option value="comic">Cómic Pop</option>
+                <option value="natural">Natural sin filtro</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Saludo personalizado (modo Presencia)
+              </label>
+              <input
+                type="text"
+                maxLength={140}
+                value={webcamCfg.greeting}
+                onChange={(e) => setWebcamCfg({ ...webcamCfg, greeting: e.target.value })}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={webcamCfg.showClock}
+                onChange={(e) => setWebcamCfg({ ...webcamCfg, showClock: e.target.checked })}
+              />
+              <span>Mostrar cabecera con nombre del centro y hora</span>
+            </label>
+
+            <div className="flex flex-wrap gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => launchNow('Hall Cam Interactiva', 'webcam', 'hall-cam', webcamCfg)}
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Lanzar Hall Cam en TV</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await apiRequest('/api/webcam/control', {
+                    method: 'POST',
+                    body: JSON.stringify(webcamCfg),
+                  });
+                  onNotify('Modo y filtro enviados en vivo a la Hall Cam.');
+                }}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium whitespace-nowrap shrink-0"
+              >
+                Aplicar en vivo
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setWebcamCfg((prev) => ({ ...prev, mode: 'photocall' }));
+                  setWebcamPhotoSeq((s) => s + 1);
+                  await apiRequest('/api/webcam/control', {
+                    method: 'POST',
+                    body: JSON.stringify({ ...webcamCfg, mode: 'photocall', triggerPhoto: true }),
+                  });
+                  onNotify('Cuenta atrás Photocall QR disparada.');
+                }}
+                className="px-3.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 font-medium whitespace-nowrap shrink-0"
+              >
+                Disparar Foto QR
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                Simulador / Vista previa en vivo (16:9)
+              </span>
+              <a
+                href={`/hall-cam?mode=${webcamCfg.mode}&effect=${webcamCfg.effect}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-blue-600 dark:text-blue-400 hover:underline font-medium whitespace-nowrap shrink-0"
+              >
+                Abrir pantalla completa (/hall-cam)
+              </a>
+            </div>
+            <HallCamStage
+              mode={webcamCfg.mode}
+              effect={webcamCfg.effect}
+              greeting={webcamCfg.greeting}
+              schoolName={standby.school_name}
+              messages={webcamMeta?.messages || []}
+              lanBaseUrl={webcamMeta?.lanBaseUrl || (typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8080')}
+              showClock={webcamCfg.showClock}
+              externalPhotoTriggerSeq={webcamPhotoSeq}
+              onModeCycle={(nextMode) => setWebcamCfg((prev) => ({ ...prev, mode: nextMode }))}
+              onEffectCycle={(nextEffect) => setWebcamCfg((prev) => ({ ...prev, effect: nextEffect }))}
+            />
           </div>
         </section>
       )}

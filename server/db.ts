@@ -9,7 +9,7 @@ export const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(BACKUP_DIR, { recursive: true });
-for (const sub of ['images', 'videos', 'web']) {
+for (const sub of ['images', 'videos', 'web', 'roms']) {
   fs.mkdirSync(path.join(MEDIA_BASE_DIR, sub), { recursive: true, mode: 0o755 });
 }
 
@@ -22,7 +22,7 @@ export function initDatabase(): void {
     CREATE TABLE IF NOT EXISTS schedules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
-      content_type TEXT NOT NULL CHECK(content_type IN ('web','images','video','app','standby')),
+      content_type TEXT NOT NULL CHECK(content_type IN ('web','images','video','app','standby','webcam')),
       target_ref TEXT NOT NULL,
       config_json TEXT NOT NULL DEFAULT '{}',
       start_time TEXT NOT NULL,
@@ -95,6 +95,36 @@ export function initDatabase(): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  const schedSqlRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'schedules'")
+    .get() as { sql?: string } | undefined;
+  if (schedSqlRow?.sql && !schedSqlRow.sql.includes("'webcam'")) {
+    db.exec(`
+      BEGIN TRANSACTION;
+      CREATE TABLE schedules_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        content_type TEXT NOT NULL CHECK(content_type IN ('web','images','video','app','standby','webcam')),
+        target_ref TEXT NOT NULL,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        days_of_week TEXT NOT NULL DEFAULT '1,2,3,4,5',
+        start_date TEXT NOT NULL DEFAULT '',
+        end_date TEXT NOT NULL DEFAULT '',
+        recurrence_mode TEXT NOT NULL DEFAULT 'weekly',
+        priority INTEGER NOT NULL DEFAULT 10,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        on_finish_action TEXT NOT NULL DEFAULT 'standby',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO schedules_new SELECT * FROM schedules;
+      DROP TABLE schedules;
+      ALTER TABLE schedules_new RENAME TO schedules;
+      COMMIT;
+    `);
+  }
 
   const defaultSettings: Record<string, string> = {
     device_name: 'EduSignage Hall Principal',
@@ -282,7 +312,7 @@ export function initDatabase(): void {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const initialApps = [
-      ['RetroArch (Emulador Educativo)', '/usr/bin/retroarch', '--fullscreen', 'fullscreen', 30, 'standby', 1, 'medium', 1, 'Ejecución a pantalla completa compatible con VideoCore IV en Raspberry Pi 3B.'],
+      ['RetroArch (Emulador Educativo)', '/usr/bin/retroarch', '--fullscreen', 'fullscreen', 30, 'standby', 1, 'medium', 1, 'Ejecución a pantalla completa compatible con VideoCore IV; lee ROMs desde /opt/edusignage/media/roms.'],
       ['Presentación feh (Carpeta Imágenes)', '/usr/bin/feh', '--fullscreen --auto-zoom --hide-pointer --slideshow-delay 8', 'fullscreen', 60, 'standby', 1, 'low', 1, 'Opción predeterminada de muy bajo consumo (<35 MB RAM) para Raspberry Pi 3B.'],
       ['Reproductor MPV Local', '/usr/bin/mpv', '--fs --no-osd-bar --hwdec=auto-safe', 'fullscreen', 45, 'standby', 1, 'low', 1, 'Reproductor ligero para vídeos MP4/MKV H.264 locales.'],
       ['Chromium Kiosco', '/usr/bin/chromium-browser', newChromiumArgs, 'fullscreen', 120, 'standby', 1, 'high', 1, 'Sin métricas/volcados; se cierra automáticamente al cambiar de tarea para liberar ~420 MB de RAM.'],

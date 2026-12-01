@@ -19,6 +19,7 @@ logger = logging.getLogger("edusignage.scheduler")
 
 PLAYER_SOCKET = os.environ.get("EDUSIGNAGE_PLAYER_SOCK", "/run/edusignage/player.sock")
 OVERRIDE_FILE = "/run/edusignage/manual_override.json"
+WAKE_SIGNAL_FILE = "/run/edusignage/wake_signal"
 
 
 def _time_in_window(now_hhmm: str, start_hhmm: str, end_hhmm: str) -> bool:
@@ -118,10 +119,19 @@ def check_manual_override():
 async def main_loop():
     await init_db()
     last_signature = None
+    last_matched_rule = None
     logger.info("Motor de planificación iniciado.")
 
     while True:
         try:
+            if os.path.exists(WAKE_SIGNAL_FILE):
+                try:
+                    os.remove(WAKE_SIGNAL_FILE)
+                except OSError:
+                    pass
+                last_matched_rule = None
+                last_signature = None
+
             # Si el reproductor se reinició o perdió el proceso, forzar reenvío de la regla activa
             state_file = "/run/edusignage/player_state.json"
             if os.path.exists(state_file):
@@ -134,20 +144,41 @@ async def main_loop():
 
             override = check_manual_override()
             desired = override if override else await resolve_active_schedule()
-            signature = json.dumps(
-                {
-                    "content_type": desired.get("content_type"),
-                    "target_ref": desired.get("target_ref"),
-                    "schedule_id": desired.get("schedule_id"),
-                    "source": desired.get("source"),
-                },
-                sort_keys=True,
-            )
 
-            if signature != last_signature:
-                logger.info("Cambio de contenido detectado: %s", desired.get("name"))
-                if send_player_command({"action": "play", "item": desired}):
-                    last_signature = signature
+            if (
+                override is None
+                and desired.get("source") == "standby"
+                and last_matched_rule is not None
+                and last_matched_rule.get("on_finish_action") == "blank_screen"
+            ):
+                signature = "blank_screen"
+                if signature != last_signature:
+                    logger.info(
+                        "Regla '%s' finalizó con Apagar pantalla; deteniendo salida y enviando standby CEC.",
+                        last_matched_rule.get("name"),
+                    )
+                    if send_player_command({"action": "stop", "cec_off": True, "reason": "blank_screen"}):
+                        last_signature = signature
+            else:
+                if desired.get("source") == "schedule":
+                    last_matched_rule = desired
+                elif override is not None:
+                    last_matched_rule = None
+
+                signature = json.dumps(
+                    {
+                        "content_type": desired.get("content_type"),
+                        "target_ref": desired.get("target_ref"),
+                        "schedule_id": desired.get("schedule_id"),
+                        "source": desired.get("source"),
+                    },
+                    sort_keys=True,
+                )
+
+                if signature != last_signature:
+                    logger.info("Cambio de contenido detectado: %s", desired.get("name"))
+                    if send_player_command({"action": "play", "item": desired}):
+                        last_signature = signature
         except Exception as exc:
             logger.exception("Fallo en ciclo de planificación: %s", exc)
 

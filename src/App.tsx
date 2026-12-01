@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppsView } from './components/AppsView';
 import { DashboardView } from './components/DashboardView';
 import { DeployBackupView } from './components/DeployBackupView';
+import { HallCamKiosk } from './components/HallCamKiosk';
 import { LoginGate } from './components/LoginGate';
 import { MediaView } from './components/MediaView';
 import { PlayersView } from './components/PlayersView';
@@ -36,6 +37,10 @@ interface FullAppState {
 }
 
 export default function App() {
+  if (typeof window !== 'undefined' && window.location.pathname === '/hall-cam') {
+    return <HallCamKiosk />;
+  }
+
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('edusignage_theme');
     return saved === 'light' ? 'light' : 'dark';
@@ -203,6 +208,31 @@ export default function App() {
                     setState((prev) => (prev ? { ...prev, player: p } : prev));
                     notify('Control devuelto al planificador horario.');
                   }}
+                  onCecPower={async (action) => {
+                    try {
+                      const res = await apiRequest<{ ok: boolean; message: string }>('/api/system/cec', {
+                        method: 'POST',
+                        body: JSON.stringify({ action }),
+                      });
+                      notify(res.message, !res.ok);
+                      fetchFullState();
+                    } catch (err) {
+                      notify(err instanceof Error ? err.message : 'Error enviando orden HDMI-CEC', true);
+                    }
+                  }}
+                  onLaunchHallCam={async () => {
+                    const p = await apiRequest<PlayerState>('/api/player/play', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        title: 'Hall Cam Interactiva',
+                        contentType: 'webcam',
+                        targetRef: 'hall-cam',
+                        config: { mode: 'mirror', effect: 'pixel', showClock: true },
+                      }),
+                    });
+                    setState((prev) => (prev ? { ...prev, player: p } : prev));
+                    notify('Hall Cam Interactiva lanzada en la TV.');
+                  }}
                   onNavigate={setSection}
                 />
               )}
@@ -270,6 +300,12 @@ export default function App() {
                   logs={state.logs}
                   onRefreshState={fetchFullState}
                   onRefreshAuth={fetchAuthStatus}
+                  onOpenSambaPanel={() => {
+                    setSection('sistema');
+                    window.setTimeout(() => {
+                      document.getElementById('samba-access-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }, 120);
+                  }}
                   onNotify={notify}
                 />
               )}

@@ -10,6 +10,18 @@ import os
 import re
 import subprocess
 
+from bluetooth_manager import (
+    get_bluetooth_status,
+    perform_bluetooth_action,
+    scan_bluetooth_controllers,
+    trust_ps3_usb_controllers,
+)
+from samba_manager import (
+    get_samba_status,
+    sync_samba_credentials,
+    toggle_samba_service,
+)
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [SYSHELPER] %(levelname)s: %(message)s",
@@ -25,6 +37,7 @@ ALLOWED_SERVICES = {
     "ssh",
     "smbd",
     "avahi-daemon",
+    "bluetooth",
 }
 ALLOWED_ACTIONS = {"start", "stop", "restart", "status"}
 HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9\-]{0,62}$")
@@ -109,6 +122,44 @@ def dispatch(req: dict) -> dict:
             return {"ok": False, "error": "Unidad no autorizada"}
         return _run(["journalctl", "-u", unit, "-n", "100", "--no-pager"])
 
+    if op == "cec_power":
+        action = str(params.get("action", "status")).strip().lower()
+        if action not in ("on", "off", "status"):
+            return {"ok": False, "error": "Acción CEC no permitida (usa on, off o status)"}
+        script_path = "/opt/edusignage/app/cec_control.sh"
+        if not os.path.exists(script_path):
+            return {"ok": False, "error": f"Controlador CEC no encontrado: {script_path}"}
+        res = _run(["/bin/bash", script_path, action], timeout=22)
+        if res.get("stdout"):
+            try:
+                parsed = json.loads(res["stdout"].splitlines()[-1])
+                if isinstance(parsed, dict):
+                    return {**res, **parsed}
+            except Exception:
+                pass
+        return res
+
+    if op == "bt_status":
+        return get_bluetooth_status()
+    if op == "bt_scan":
+        duration = int(params.get("duration", 12))
+        return scan_bluetooth_controllers(duration)
+    if op == "bt_action":
+        return perform_bluetooth_action(str(params.get("mac", "")), str(params.get("action", "")))
+    if op == "bt_ps3_usb":
+        return trust_ps3_usb_controllers()
+
+    if op == "samba_status":
+        return get_samba_status()
+    if op == "samba_sync_user":
+        return sync_samba_credentials(
+            str(params.get("target", "")),
+            str(params.get("password", "")),
+            bool(params.get("sync_linux", False)),
+        )
+    if op == "samba_toggle":
+        return toggle_samba_service(str(params.get("action", "configure")))
+
     if op == "reboot":
         return _run(["systemctl", "reboot"])
     if op == "shutdown":
@@ -121,7 +172,7 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
     try:
         raw = await reader.readline()
         req = json.loads(raw.decode("utf-8"))
-        res = dispatch(req)
+        res = await asyncio.to_thread(dispatch, req)
         writer.write((json.dumps(res) + "\n").encode("utf-8"))
         await writer.drain()
     except Exception as exc:

@@ -1,7 +1,9 @@
-import { Power, RefreshCw, RotateCcw, Shield, Terminal, Wifi } from 'lucide-react';
+import { Power, RefreshCw, RotateCcw, Shield, Terminal, Tv, Wifi } from 'lucide-react';
 import React, { useState } from 'react';
 import type { AuditLogEntry, HostTelemetry, SystemSettings } from '../types';
 import { apiRequest } from '../utils/api';
+import { BluetoothGamepadsPanel } from './BluetoothGamepadsPanel';
+import { SambaAccessPanel } from './SambaAccessPanel';
 
 interface SystemViewProps {
   telemetry: HostTelemetry | null;
@@ -29,6 +31,27 @@ export const SystemView: React.FC<SystemViewProps> = ({
   const [wifiModal, setWifiModal] = useState<{ ssid: string; security: string } | null>(null);
   const [wifiPassword, setWifiPassword] = useState('');
   const [powerConfirm, setPowerConfirm] = useState<'reboot' | 'shutdown' | null>(null);
+  const [cecBusy, setCecBusy] = useState<'on' | 'off' | 'status' | null>(null);
+  const [cecStatusMsg, setCecStatusMsg] = useState<string | null>(null);
+
+  const triggerCec = async (action: 'on' | 'off' | 'status') => {
+    setCecBusy(action);
+    try {
+      const res = await apiRequest<{ ok: boolean; message: string }>('/api/system/cec', {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      setCecStatusMsg(res.message);
+      onNotify(res.message, !res.ok);
+      onRefreshState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error enviando orden HDMI-CEC';
+      setCecStatusMsg(msg);
+      onNotify(msg, true);
+    } finally {
+      setCecBusy(null);
+    }
+  };
 
   const toggleSsh = async () => {
     const next = !(telemetry?.sshActive ?? settings.ssh_enabled === 'true');
@@ -296,8 +319,63 @@ export const SystemView: React.FC<SystemViewProps> = ({
               Guardar OS/Swap
             </button>
           </form>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-medium text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <Tv className="w-3.5 h-3.5 text-blue-600" />
+                <span>Control de Televisor por HDMI-CEC</span>
+              </div>
+              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                cec-ctl: {telemetry?.binaries.cecCtl?.installed ? 'OK' : 'Pendiente RPi'} · cec-client:{' '}
+                {telemetry?.binaries.cecClient?.installed ? 'OK' : 'Respaldo'}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={cecBusy !== null}
+                onClick={() => triggerCec('on')}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium whitespace-nowrap shrink-0"
+              >
+                {cecBusy === 'on' ? 'Encendiendo...' : 'Encender TV y activar HDMI'}
+              </button>
+              <button
+                type="button"
+                disabled={cecBusy !== null}
+                onClick={() => triggerCec('off')}
+                className="px-3 py-1.5 rounded-lg border border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-50 font-medium whitespace-nowrap shrink-0"
+              >
+                {cecBusy === 'off' ? 'Apagando...' : 'Apagar TV (Standby)'}
+              </button>
+              <button
+                type="button"
+                disabled={cecBusy !== null}
+                onClick={() => triggerCec('status')}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 font-medium whitespace-nowrap shrink-0"
+              >
+                {cecBusy === 'status' ? 'Comprobando...' : 'Comprobar CEC'}
+              </button>
+            </div>
+            {cecStatusMsg && (
+              <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2">
+                {cecStatusMsg}
+              </div>
+            )}
+          </div>
         </section>
       </div>
+
+      {/* Mandos Bluetooth PS3 / PS4 para RetroArch */}
+      <BluetoothGamepadsPanel onNotify={onNotify} onRefreshState={onRefreshState} />
+
+      {/* Acceso Samba en red local y sincronización de credenciales SSH */}
+      <SambaAccessPanel
+        mdnsAddress={telemetry?.mdnsAddress || `${settings.hostname || 'edusignage'}.local`}
+        localIp={telemetry?.localIp || ''}
+        onNotify={onNotify}
+        onRefreshState={onRefreshState}
+      />
 
       {/* WiFi + Servicios Systemd */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

@@ -1,4 +1,5 @@
 import {
+  Camera,
   CheckCircle2,
   Monitor,
   PauseCircle,
@@ -6,10 +7,11 @@ import {
   RotateCcw,
   Square,
   Thermometer,
+  Tv,
   Wifi,
   AlertTriangle,
 } from 'lucide-react';
-import React from 'react';
+import React, { useState } from 'react';
 import type {
   AuditLogEntry,
   HealthCheckReport,
@@ -29,6 +31,8 @@ interface DashboardViewProps {
   onStandby: () => void;
   onStopDisplay: () => void;
   onResumeSchedule: () => void;
+  onCecPower: (action: 'on' | 'off') => Promise<void> | void;
+  onLaunchHallCam: () => Promise<void> | void;
   onNavigate: (section: NavSection) => void;
 }
 
@@ -41,8 +45,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onStandby,
   onStopDisplay,
   onResumeSchedule,
+  onCecPower,
+  onLaunchHallCam,
   onNavigate,
 }) => {
+  const [cecBusy, setCecBusy] = useState<'on' | 'off' | null>(null);
+
+  const handleCec = async (action: 'on' | 'off') => {
+    setCecBusy(action);
+    try {
+      await onCecPower(action);
+    } finally {
+      setCecBusy(null);
+    }
+  };
   if (!telemetry) {
     return (
       <div className="space-y-6">
@@ -111,10 +127,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <button
             type="button"
             onClick={onStopDisplay}
-            className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap"
+            className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Square className="w-3.5 h-3.5" />
             <span>Detener pantalla</span>
+          </button>
+          <button
+            type="button"
+            disabled={cecBusy !== null}
+            onClick={() => handleCec('on')}
+            className="px-3.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Tv className="w-3.5 h-3.5" />
+            <span>{cecBusy === 'on' ? 'Encendiendo...' : 'Encender TV'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={cecBusy !== null}
+            onClick={() => handleCec('off')}
+            className="px-3.5 py-2 rounded-lg border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 disabled:opacity-50 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Tv className="w-3.5 h-3.5" />
+            <span>{cecBusy === 'off' ? 'Apagando...' : 'Apagar TV'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void onLaunchHallCam()}
+            className="px-3.5 py-2 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Camera className="w-3.5 h-3.5" />
+            <span>Hall Cam</span>
           </button>
         </div>
       </section>

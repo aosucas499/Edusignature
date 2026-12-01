@@ -41,7 +41,9 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y \
   git curl ca-certificates \
   python3 python3-venv python3-pip python3-psutil python3-dev sqlite3 \
   xserver-xorg xserver-xorg-legacy xinit xauth openbox unclutter x11-xserver-utils dbus-x11 kbd \
-  feh mpv avahi-daemon network-manager
+  feh mpv avahi-daemon network-manager v4l-utils cec-utils bluez rfkill joystick
+
+DEBIAN_FRONTEND=noninteractive apt-get install -y bluez-tools || true
 
 DEBIAN_FRONTEND=noninteractive apt-get install -y chromium || \
   DEBIAN_FRONTEND=noninteractive apt-get install -y chromium-browser || true
@@ -64,12 +66,14 @@ fi
 echo "==> Creando/actualizando usuario de servicio sin privilegios 'edusignage'..."
 if ! id -u edusignage >/dev/null 2>&1; then
   useradd --system --home-dir "$INSTALL_DIR" --shell /usr/sbin/nologin --groups video,audio,render,tty,input edusignage
+  usermod -aG bluetooth edusignage 2>/dev/null || true
 else
   usermod -aG video,audio,render,tty,input edusignage || true
+  usermod -aG bluetooth edusignage 2>/dev/null || true
 fi
 
 echo "==> Creando estructura de carpetas en ${INSTALL_DIR}..."
-mkdir -p "${INSTALL_DIR}"/{app,web,data,media/images,media/videos,media/web,backups,logs}
+mkdir -p "${INSTALL_DIR}"/{app,web,data,media/images,media/videos,media/web,media/roms,backups,logs}
 
 echo "==> Optimizando Swap (1024 MB) para Raspberry Pi 3 Model B (1 GB RAM)..."
 if [[ -f /etc/dphys-swapfile ]]; then
@@ -133,7 +137,7 @@ fi
 git config --system --add safe.directory "${INSTALL_DIR}/repo" 2>/dev/null || true
 
 cp -r "${INSTALL_DIR}/repo/pi_package/app/"* "${INSTALL_DIR}/app/"
-chmod 0755 "${INSTALL_DIR}/app/start_x11.sh"
+chmod 0755 "${INSTALL_DIR}/app/start_x11.sh" "${INSTALL_DIR}/app/configure_retroarch.sh" "${INSTALL_DIR}/app/configure_bluetooth.sh" "${INSTALL_DIR}/app/configure_samba.sh" "${INSTALL_DIR}/app/cec_control.sh"
 
 echo "==> Configurando entorno virtual Python..."
 python3 -m venv --system-site-packages "${INSTALL_DIR}/venv"
@@ -176,10 +180,28 @@ chmod 0755 /etc/xdg/openbox/edusignage-xinitrc
 if [[ "${OPT_SAMBA,,}" == "s" || "${OPT_SAMBA,,}" == "y" ]]; then
   if [[ -f /etc/samba/smb.conf ]]; then
     cp /etc/samba/smb.conf "${BACKUP_DIR}/smb.conf.bak"
-    if ! grep -q "\[EduSignage-Media\]" /etc/samba/smb.conf; then
-      cat "${PKG_DIR}/samba/smb.conf.snippet" >> /etc/samba/smb.conf
+  fi
+  bash "${INSTALL_DIR}/app/configure_samba.sh"
+  if [[ -t 0 ]] && command -v smbpasswd >/dev/null 2>&1; then
+    read -r -p "¿Quieres fijar ahora la contraseña de Samba para tu usuario SSH y 'edusignage'? [S/n]: " OPT_SMB_PASS
+    OPT_SMB_PASS="${OPT_SMB_PASS:-S}"
+    if [[ "${OPT_SMB_PASS,,}" == "s" || "${OPT_SMB_PASS,,}" == "y" ]]; then
+      read -r -s -p "Introduce contraseña Samba (mín. 4 caracteres): " SMB_PASS_1
+      echo ""
+      read -r -s -p "Repite la contraseña Samba: " SMB_PASS_2
+      echo ""
+      if [[ -n "$SMB_PASS_1" && "$SMB_PASS_1" == "$SMB_PASS_2" && ${#SMB_PASS_1} -ge 4 ]]; then
+        printf '%s\n%s\n' "$SMB_PASS_1" "$SMB_PASS_1" | smbpasswd -s -a edusignage >/dev/null 2>&1 && smbpasswd -e edusignage >/dev/null 2>&1 || true
+        if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" && "${SUDO_USER}" != "edusignage" ]]; then
+          printf '%s\n%s\n' "$SMB_PASS_1" "$SMB_PASS_1" | smbpasswd -s -a "${SUDO_USER}" >/dev/null 2>&1 && smbpasswd -e "${SUDO_USER}" >/dev/null 2>&1 || true
+        fi
+        systemctl restart smbd >/dev/null 2>&1 || true
+        echo "==> Contraseña Samba configurada. También puedes sincronizarla con SSH en el panel web (Sistema)."
+      else
+        echo "ADVERTENCIA: Contraseñas vacías o distintas; podrás configurarla desde Sistema > Acceso Samba en el panel web."
+      fi
+      unset SMB_PASS_1 SMB_PASS_2
     fi
-    systemctl enable --now smbd || true
   fi
 fi
 
@@ -191,11 +213,21 @@ echo "==> Ajustando permisos seguros (medios no ejecutables)..."
 chown -R edusignage:edusignage "$INSTALL_DIR"
 find "${INSTALL_DIR}/media" -type d -exec chmod 0755 {} \;
 find "${INSTALL_DIR}/media" -type f -exec chmod 0644 {} \;
+bash "${INSTALL_DIR}/app/configure_bluetooth.sh"
+bash "${INSTALL_DIR}/app/configure_retroarch.sh"
+
+for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
+  if [[ -f "$boot_cfg" ]] && grep -qE '^[[:space:]]*hdmi_ignore_cec(_init)?=1' "$boot_cfg"; then
+    cp "$boot_cfg" "${BACKUP_DIR}/$(basename "$boot_cfg").bak"
+    sed -i -E 's/^[[:space:]]*(hdmi_ignore_cec(_init)?=1)/# \1 # Desbloqueado por EduSignage Pi HDMI-CEC/' "$boot_cfg"
+    echo "==> Desbloqueado HDMI-CEC en ${boot_cfg}."
+  fi
+done
 
 echo "==> Instalando e iniciando servicios systemd..."
 cp "${PKG_DIR}/systemd/"*.service /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable edusignage-system-helper.service edusignage-x11.service edusignage-web.service edusignage-player.service edusignage-scheduler.service
+systemctl enable edusignage-system-helper.service edusignage-x11.service edusignage-cec-boot.service edusignage-web.service edusignage-player.service edusignage-scheduler.service
 
 for conflict_unit in lightdm greetd gdm3 sddm xdm display-manager getty@tty1 autologin@tty1; do
   systemctl stop "${conflict_unit}.service" 2>/dev/null || true
@@ -211,6 +243,7 @@ done
 
 systemctl restart edusignage-system-helper.service
 systemctl restart edusignage-x11.service
+systemctl start edusignage-cec-boot.service || true
 systemctl restart edusignage-web.service
 systemctl restart edusignage-player.service
 systemctl restart edusignage-scheduler.service
@@ -229,7 +262,7 @@ for unit in lightdm display-manager getty@tty1; do
   ST="$(systemctl is-enabled "${unit}.service" 2>/dev/null || true)"
   echo "  - ${unit}.service: ${ST:-not-found}"
 done
-for svc in edusignage-system-helper edusignage-x11 edusignage-web edusignage-player edusignage-scheduler; do
+for svc in edusignage-system-helper edusignage-x11 edusignage-cec-boot edusignage-web edusignage-player edusignage-scheduler; do
   EN="$(systemctl is-enabled "${svc}.service" 2>/dev/null || true)"
   AC="$(systemctl is-active "${svc}.service" 2>/dev/null || true)"
   echo "  - ${svc}.service: enabled=${EN:-no} active=${AC:-no}"

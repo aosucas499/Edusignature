@@ -28,6 +28,7 @@ const TYPE_STYLES: Record<ContentType, string> = {
   video: 'bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200',
   app: 'bg-violet-50 dark:bg-violet-950/60 border-violet-300 dark:border-violet-800 text-violet-900 dark:text-violet-200',
   standby: 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200',
+  webcam: 'bg-sky-50 dark:bg-sky-950/60 border-sky-300 dark:border-sky-800 text-sky-900 dark:text-sky-200',
 };
 
 const TYPE_LABELS: Record<ContentType, string> = {
@@ -36,6 +37,7 @@ const TYPE_LABELS: Record<ContentType, string> = {
   video: 'Vídeo (mpv)',
   app: 'App Linux',
   standby: 'Espera',
+  webcam: 'Hall Cam',
 };
 
 function hhmmToMinutes(hhmm: string): number {
@@ -77,6 +79,9 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
     browser: 'chromium',
     intervalSec: 8,
     volume: 80,
+    webcamMode: 'mirror',
+    webcamEffect: 'pixel',
+    webcamGreeting: '¡Hola! Muévete frente a la pantalla para interactuar',
   });
 
   const openCreateModal = (dayId?: string, hour?: number) => {
@@ -99,6 +104,9 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
       browser: 'chromium',
       intervalSec: 8,
       volume: 80,
+      webcamMode: 'mirror',
+      webcamEffect: 'pixel',
+      webcamGreeting: '¡Hola! Muévete frente a la pantalla para interactuar',
     });
     setModalOpen(true);
   };
@@ -127,6 +135,9 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
       browser: String(cfg.browser || 'chromium'),
       intervalSec: Number(cfg.intervalSec || 8),
       volume: Number(cfg.volume ?? 80),
+      webcamMode: String(cfg.mode || 'mirror'),
+      webcamEffect: String(cfg.effect || 'pixel'),
+      webcamGreeting: String(cfg.greeting || '¡Hola! Muévete frente a la pantalla para interactuar'),
     });
     setModalOpen(true);
   };
@@ -140,6 +151,8 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
         ? { intervalSec: form.intervalSec, loop: true, keepAspect: true }
         : form.content_type === 'video'
         ? { volume: form.volume, loop: true }
+        : form.content_type === 'webcam'
+        ? { mode: form.webcamMode, effect: form.webcamEffect, greeting: form.webcamGreeting, showClock: true }
         : {};
 
     const payload = {
@@ -285,8 +298,8 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
-            {(['all', 'web', 'images', 'video', 'app'] as const).map((t) => (
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
+            {(['all', 'web', 'images', 'video', 'app', 'webcam'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
@@ -543,6 +556,8 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
                           ? String(apps[0]?.id || '1')
                           : nextType === 'standby'
                           ? 'standby'
+                          : nextType === 'webcam'
+                          ? 'hall-cam'
                           : 'https://';
                       setForm({ ...form, content_type: nextType, target_ref: defaultTarget });
                     }}
@@ -552,41 +567,78 @@ export const SchedulerView: React.FC<SchedulerViewProps> = ({
                     <option value="images">Presentación de Imágenes (feh)</option>
                     <option value="video">Vídeos Locales (mpv)</option>
                     <option value="app">Aplicación Linux / RetroArch</option>
+                    <option value="webcam">Hall Cam Interactiva (Webcam)</option>
                     <option value="standby">Pantalla de Espera</option>
                   </select>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {form.content_type === 'web'
-                    ? 'URL de la página web'
-                    : form.content_type === 'app'
-                    ? 'Aplicación Linux autorizada'
-                    : 'Carpeta o archivo multimedia'}
-                </label>
-                {form.content_type === 'app' ? (
-                  <select
-                    value={form.target_ref}
-                    onChange={(e) => setForm({ ...form, target_ref: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs"
-                  >
-                    {apps.map((a) => (
-                      <option key={a.id} value={String(a.id)}>
-                        {a.name} ({a.binary_path})
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    required
-                    value={form.target_ref}
-                    onChange={(e) => setForm({ ...form, target_ref: e.target.value })}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs font-mono"
-                  />
-                )}
-              </div>
+              {form.content_type === 'webcam' ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Experiencia de Hall Cam
+                    </label>
+                    <select
+                      value={form.webcamMode}
+                      onChange={(e) => setForm({ ...form, webcamMode: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs"
+                    >
+                      <option value="mirror">Espejo Mágico Retro y Partículas</option>
+                      <option value="eyetoy">Mini-juego corporal EyeToy</option>
+                      <option value="presence">Detector de Presencia y Saludo</option>
+                      <option value="photocall">Photocall con QR efímero (RAM)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Filtro inicial
+                    </label>
+                    <select
+                      value={form.webcamEffect}
+                      onChange={(e) => setForm({ ...form, webcamEffect: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs"
+                    >
+                      <option value="pixel">Pixel-Art 8-bit</option>
+                      <option value="gameboy">GameBoy Retro</option>
+                      <option value="neon">Arcade Neón</option>
+                      <option value="comic">Cómic Pop</option>
+                      <option value="natural">Natural</option>
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {form.content_type === 'web'
+                      ? 'URL de la página web'
+                      : form.content_type === 'app'
+                      ? 'Aplicación Linux autorizada'
+                      : 'Carpeta o archivo multimedia'}
+                  </label>
+                  {form.content_type === 'app' ? (
+                    <select
+                      value={form.target_ref}
+                      onChange={(e) => setForm({ ...form, target_ref: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs"
+                    >
+                      {apps.map((a) => (
+                        <option key={a.id} value={String(a.id)}>
+                          {a.name} ({a.binary_path})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={form.target_ref}
+                      onChange={(e) => setForm({ ...form, target_ref: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 text-xs font-mono"
+                    />
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div>

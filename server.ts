@@ -35,8 +35,11 @@ import {
 } from './server/archiveImporter.ts';
 import {
   actionBluetoothServer,
+  applyRetroarchDriverServer,
   BT_MAC_REGEX,
   getBluetoothStatusServer,
+  getGamepadDiagnosticsServer,
+  readLiveGamepadServer,
   scanBluetoothServer,
   trustPs3UsbServer,
 } from './server/bluetooth.ts';
@@ -897,6 +900,28 @@ app.post('/api/system/bluetooth/action', requireAuthIfEnabled, async (req, res) 
 
 app.post('/api/system/bluetooth/ps3-usb', requireAuthIfEnabled, async (_req, res) => {
   const result = await trustPs3UsbServer();
+  addAuditLog('admin', 'bluetooth', result.ok ? 'info' : 'warning', result.message);
+  res.json(result);
+});
+
+app.get('/api/system/gamepad/diagnostics', requireAuthIfEnabled, async (_req, res) => {
+  const diag = await getGamepadDiagnosticsServer();
+  res.json(diag);
+});
+
+app.get('/api/system/gamepad/live', requireAuthIfEnabled, async (req, res) => {
+  const device = String(req.query.device || '');
+  const snap = await readLiveGamepadServer(device);
+  res.json(snap);
+});
+
+app.post('/api/system/gamepad/retroarch-driver', requireAuthIfEnabled, async (req, res) => {
+  const driver = String(req.body?.driver || 'sdl2').trim().toLowerCase();
+  if (driver !== 'sdl2' && driver !== 'udev') {
+    res.status(400).json({ error: "Controlador RetroArch no permitido (usa 'sdl2' o 'udev')." });
+    return;
+  }
+  const result = await applyRetroarchDriverServer(driver);
   addAuditLog('admin', 'bluetooth', result.ok ? 'info' : 'warning', result.message);
   res.json(result);
 });

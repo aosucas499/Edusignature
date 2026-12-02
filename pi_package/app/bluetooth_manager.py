@@ -2,14 +2,22 @@
 EduSignage Pi - Gestor Bluetooth (BlueZ) para mandos PS3 (DualShock 3) y PS4 (DualShock 4).
 Todas las llamadas al sistema usan listas discretas de argumentos sin acceso a shell.
 """
+import fcntl
 import glob
+import grp
 import os
+import pwd
 import re
 import shutil
+import struct
 import subprocess
 from typing import Any
 
 MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+JS_DEVICE_RE = re.compile(r"^/dev/input/js[0-7]$")
+RA_CFG_PATH = "/opt/edusignage/.config/retroarch/retroarch.cfg"
+RA_DRIVER_CONF_PATH = "/opt/edusignage/data/retroarch_driver.conf"
+UDEV_GAMEPADS_RULE = "/etc/udev/rules.d/99-edusignage-gamepads.rules"
 
 
 def _run(cmd: list[str], timeout: int = 12) -> tuple[int, str, str]:
@@ -316,4 +324,288 @@ def trust_ps3_usb_controllers() -> dict[str, Any]:
         "ok": True,
         "message": summary,
         "status": st_after,
+    }
+
+
+def _find_usb_ps3_info() -> tuple[bool, str]:
+    for dev_dir in glob.glob("/sys/bus/usb/devices/*"):
+        vid_p = os.path.join(dev_dir, "idVendor")
+        pid_p = os.path.join(dev_dir, "idProduct")
+        if os.path.exists(vid_p) and os.path.exists(pid_p):
+            try:
+                vid = open(vid_p, "r", encoding="utf-8").read().strip().lower()
+                pid = open(pid_p, "r", encoding="utf-8").read().strip().lower()
+                if vid == "054c" and pid == "0268":
+                    prod_p = os.path.join(dev_dir, "product")
+                    prod = (
+                        open(prod_p, "r", encoding="utf-8", errors="ignore").read().strip()
+                        if os.path.exists(prod_p)
+                        else "Sony PLAYSTATION(R)3 Controller"
+                    )
+                    return True, prod or "Sony PLAYSTATION(R)3 Controller"
+            except Exception:
+                pass
+    return False, ""
+
+
+def _read_retroarch_drivers() -> tuple[str, str]:
+    inp_drv = ""
+    joy_drv = ""
+    if os.path.exists(RA_CFG_PATH):
+        try:
+            content = open(RA_CFG_PATH, "r", encoding="utf-8", errors="ignore").read()
+            m_i = re.search(r'^[ \t]*input_driver[ \t]*=[ \t]*"([^"]+)"', content, re.MULTILINE)
+            m_j = re.search(r'^[ \t]*input_joypad_driver[ \t]*=[ \t]*"([^"]+)"', content, re.MULTILINE)
+            if m_i:
+                inp_drv = m_i.group(1).strip().lower()
+            if m_j:
+                joy_drv = m_j.group(1).strip().lower()
+        except Exception:
+            pass
+    if not joy_drv and os.path.exists(RA_DRIVER_CONF_PATH):
+        try:
+            joy_drv = open(RA_DRIVER_CONF_PATH, "r", encoding="utf-8").read().strip().lower()
+        except Exception:
+            pass
+    if joy_drv not in ("sdl2", "udev"):
+        joy_drv = "other" if joy_drv else "sdl2"
+    return inp_drv or "x", joy_drv
+
+
+def _check_edusignage_input_group() -> bool:
+    try:
+        pw = pwd.getpwnam("edusignage")
+        gr = grp.getgrnam("input")
+        return pw.pw_gid == gr.gr_gid or "edusignage" in gr.gr_mem
+    except Exception:
+        return False
+
+
+def get_gamepad_diagnostics() -> dict[str, Any]:
+    usb_ps3, usb_prod = _find_usb_ps3_info()
+    hid_sony = os.path.exists("/sys/module/hid_sony") or os.path.exists("/sys/bus/hid/drivers/sony")
+    input_group_ok = _check_edusignage_input_group()
+    udev_ok = os.path.exists(UDEV_GAMEPADS_RULE)
+    ra_installed = bool(shutil.which("retroarch"))
+    inp_drv, joy_drv = _read_retroarch_drivers()
+
+    nodes: list[dict[str, Any]] = []
+    js_paths = sorted(glob.glob("/dev/input/js*"), key=lambda p: int(re.sub(r"\D", "", p) or "99"))
+    for p in js_paths[:8]:
+        js_name = os.path.basename(p)
+        sys_name = f"/sys/class/input/{js_name}/device/name"
+        label = js_name
+        if os.path.exists(sys_name):
+            try:
+                label = open(sys_name, "r", encoding="utf-8", errors="ignore").read().strip() or js_name
+            except Exception:
+                pass
+        nodes.append({
+            "path": p,
+            "name": label,
+            "readable": os.access(p, os.R_OK),
+            "writable": os.access(p, os.W_OK),
+        })
+
+    return {
+        "ok": True,
+        "simulated": False,
+        "usbPs3Detected": usb_ps3,
+        "usbPs3Product": usb_prod,
+        "hidSonyLoaded": hid_sony,
+        "inputGroupOk": input_group_ok,
+        "udevRulesInstalled": udev_ok,
+        "retroarchInstalled": ra_installed,
+        "retroarchInputDriver": inp_drv,
+        "retroarchJoypadDriver": joy_drv,
+        "nodes": nodes,
+    }
+
+
+def read_live_gamepad(device: str = "") -> dict[str, Any]:
+    usb_ps3, usb_prod = _find_usb_ps3_info()
+    target = str(device or "").strip()
+    if target and not JS_DEVICE_RE.match(target):
+        return {
+            "ok": False,
+            "simulated": False,
+            "connected": False,
+            "device": "",
+            "name": "",
+            "kind": "other",
+            "usbPs3Detected": usb_ps3,
+            "needsPsWake": False,
+            "numButtons": 0,
+            "numAxes": 0,
+            "pressedButtons": [],
+            "axes": [],
+            "message": "Ruta de dispositivo joystick no válida.",
+        }
+
+    if not target:
+        js_paths = sorted(glob.glob("/dev/input/js*"), key=lambda p: int(re.sub(r"\D", "", p) or "99"))
+        target = js_paths[0] if js_paths else ""
+
+    if not target or not os.path.exists(target):
+        return {
+            "ok": True,
+            "simulated": False,
+            "connected": False,
+            "device": target or "/dev/input/js0",
+            "name": usb_prod if usb_ps3 else "",
+            "kind": "ps3" if usb_ps3 else "other",
+            "usbPs3Detected": usb_ps3,
+            "needsPsWake": usb_ps3,
+            "numButtons": 0,
+            "numAxes": 0,
+            "pressedButtons": [],
+            "axes": [],
+            "message": (
+                "Mando PS3 conectado por USB (054c:0268) pero sin nodo /dev/input/js0 activo aún: pulsa el botón central PS o revisa hid-sony."
+                if usb_ps3
+                else "No hay ningún mando detectado actualmente en /dev/input/js*."
+            ),
+        }
+
+    fd = -1
+    try:
+        fd = os.open(target, os.O_RDONLY | os.O_NONBLOCK)
+        buf_name = bytearray(128)
+        # JSIOCGNAME(128) = _IOC(_IOC_READ, 'j', 0x13, 128)
+        jsiocgname = (2 << 30) | (128 << 16) | (ord("j") << 8) | 0x13
+        try:
+            fcntl.ioctl(fd, jsiocgname, buf_name)
+            dev_name = bytes(buf_name).split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip() or os.path.basename(target)
+        except Exception:
+            dev_name = os.path.basename(target)
+
+        num_axes = 0
+        num_buttons = 0
+        try:
+            b_axes = bytearray(1)
+            fcntl.ioctl(fd, (2 << 30) | (1 << 16) | (ord("j") << 8) | 0x11, b_axes)
+            num_axes = int(b_axes[0])
+        except Exception:
+            num_axes = 6
+        try:
+            b_btns = bytearray(1)
+            fcntl.ioctl(fd, (2 << 30) | (1 << 16) | (ord("j") << 8) | 0x12, b_btns)
+            num_buttons = int(b_btns[0])
+        except Exception:
+            num_buttons = 17
+
+        buttons_state: dict[int, int] = {}
+        axes_state: list[float] = [0.0] * max(6, min(16, num_axes))
+        for _ in range(512):
+            try:
+                chunk = os.read(fd, 8)
+            except BlockingIOError:
+                break
+            if len(chunk) < 8:
+                break
+            _ts, val, ev_type, number = struct.unpack("IhBB", chunk)
+            base_type = ev_type & ~0x80
+            if base_type == 0x01:
+                buttons_state[number] = 1 if val else 0
+            elif base_type == 0x02 and number < len(axes_state):
+                axes_state[number] = round(max(-1.0, min(1.0, val / 32767.0)), 2)
+
+        pressed = sorted([k for k, v in buttons_state.items() if v == 1])
+        kind = _infer_controller_kind(dev_name)
+        if usb_ps3 and kind == "other":
+            kind = "ps3"
+        has_any_nonzero_axis = any(abs(a) > 0.08 for a in axes_state[:4])
+        needs_wake = bool(usb_ps3 and len(pressed) == 0 and not has_any_nonzero_axis)
+
+        return {
+            "ok": True,
+            "simulated": False,
+            "connected": True,
+            "device": target,
+            "name": dev_name,
+            "kind": kind,
+            "usbPs3Detected": usb_ps3,
+            "needsPsWake": needs_wake,
+            "numButtons": num_buttons,
+            "numAxes": num_axes,
+            "pressedButtons": pressed,
+            "axes": axes_state[:6],
+        }
+    except PermissionError:
+        return {
+            "ok": False,
+            "simulated": False,
+            "connected": True,
+            "device": target,
+            "name": usb_prod or os.path.basename(target),
+            "kind": "ps3" if usb_ps3 else "other",
+            "usbPs3Detected": usb_ps3,
+            "needsPsWake": False,
+            "numButtons": 0,
+            "numAxes": 0,
+            "pressedButtons": [],
+            "axes": [],
+            "message": f"Sin permisos de lectura en {target}. Pulsa 'Aplicar ajuste RetroArch' para reparar reglas udev.",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "simulated": False,
+            "connected": False,
+            "device": target,
+            "name": "",
+            "kind": "other",
+            "usbPs3Detected": usb_ps3,
+            "needsPsWake": False,
+            "numButtons": 0,
+            "numAxes": 0,
+            "pressedButtons": [],
+            "axes": [],
+            "message": str(exc),
+        }
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def apply_retroarch_gamepad_driver(driver: str) -> dict[str, Any]:
+    clean = str(driver or "").strip().lower()
+    if clean not in ("sdl2", "udev"):
+        return {"ok": False, "error": "Driver no permitido (usa 'sdl2' o 'udev')."}
+
+    os.makedirs(os.path.dirname(RA_DRIVER_CONF_PATH), exist_ok=True)
+    with open(RA_DRIVER_CONF_PATH, "w", encoding="utf-8") as fh:
+        fh.write(f"{clean}\n")
+
+    if os.path.exists("/opt/edusignage/app/configure_bluetooth.sh"):
+        _run(["/bin/bash", "/opt/edusignage/app/configure_bluetooth.sh"], timeout=20)
+
+    if os.path.exists("/opt/edusignage/app/configure_retroarch.sh"):
+        env = os.environ.copy()
+        env["EDUSIGNAGE_RA_JOYPAD_DRIVER"] = clean
+        proc = subprocess.run(
+            ["/bin/bash", "/opt/edusignage/app/configure_retroarch.sh"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        ok = proc.returncode == 0
+        msg = (
+            f"RetroArch y permisos udev actualizados con controlador '{clean}'. Reinicia RetroArch si estaba abierto."
+            if ok
+            else (proc.stderr.strip() or proc.stdout.strip() or "Error aplicando configuración en RetroArch.")
+        )
+    else:
+        ok = True
+        msg = f"Preferencia '{clean}' guardada."
+
+    return {
+        "ok": ok,
+        "driver": clean,
+        "message": msg,
+        "diagnostics": get_gamepad_diagnostics(),
     }

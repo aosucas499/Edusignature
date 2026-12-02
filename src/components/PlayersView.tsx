@@ -74,6 +74,11 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
     show_date: standby.show_date === 1,
     theme: standby.theme,
   });
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [standbyForm.logo_path]);
 
   const [webcamCfg, setWebcamCfg] = useState<{
     mode: WebcamMode;
@@ -609,13 +614,18 @@ export const PlayersView: React.FC<PlayersViewProps> = ({
             >
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  {standbyForm.logo_path && (
+                  {standbyForm.logo_path && !logoFailed ? (
                     <img
                       src={standbyForm.logo_path}
                       alt="Logotipo del centro"
                       referrerPolicy="no-referrer"
-                      className="w-12 h-12 rounded-lg object-cover bg-white p-0.5"
+                      onError={() => setLogoFailed(true)}
+                      className="w-12 h-12 rounded-lg object-cover bg-white p-0.5 shrink-0"
                     />
+                  ) : (
+                    <div className="w-12 h-12 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                      <Monitor className="w-6 h-6" />
+                    </div>
                   )}
                   <div>
                     <div className="font-display font-bold text-base">{standbyForm.school_name}</div>

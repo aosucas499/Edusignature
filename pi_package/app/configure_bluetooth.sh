@@ -33,9 +33,16 @@ if [[ -d /etc/bluetooth ]]; then
   fi
 fi
 
+if command -v modprobe >/dev/null 2>&1; then
+  modprobe hid_sony 2>/dev/null || true
+fi
+
 cat <<'EOF' > "$UDEV_RULE"
-# EduSignage Pi - Permisos para mandos PS3 / PS4 (evdev, js, hidraw y vibración) para grupo input
+# EduSignage Pi - Permisos para mandos PS3 / PS4 (USB y Bluetooth: evdev, js, hidraw y vibración) para grupo input
 SUBSYSTEM=="input", KERNEL=="event*|js*", MODE="0660", GROUP="input"
+SUBSYSTEM=="input", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0268", ENV{ID_INPUT}="1", ENV{ID_INPUT_JOYSTICK}="1", MODE="0660", GROUP="input"
+SUBSYSTEM=="input", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="05c4", ENV{ID_INPUT}="1", ENV{ID_INPUT_JOYSTICK}="1", MODE="0660", GROUP="input"
+SUBSYSTEM=="input", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="09cc", ENV{ID_INPUT}="1", ENV{ID_INPUT_JOYSTICK}="1", MODE="0660", GROUP="input"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0268", MODE="0660", GROUP="input", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="05c4", MODE="0660", GROUP="input", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="09cc", MODE="0660", GROUP="input", TAG+="uaccess"
@@ -47,6 +54,9 @@ if command -v udevadm >/dev/null 2>&1; then
   udevadm control --reload-rules 2>/dev/null || true
   udevadm trigger --subsystem-match=input --subsystem-match=hidraw 2>/dev/null || true
 fi
+
+chgrp input /dev/input/event* /dev/input/js* /dev/hidraw* 2>/dev/null || true
+chmod 0660 /dev/input/event* /dev/input/js* /dev/hidraw* 2>/dev/null || true
 
 if command -v rfkill >/dev/null 2>&1; then
   rfkill unblock bluetooth 2>/dev/null || true

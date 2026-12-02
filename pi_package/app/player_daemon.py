@@ -55,6 +55,7 @@ class ExclusivePlayer:
         os.makedirs(XDG_RUNTIME_DIR, mode=0o700, exist_ok=True)
         env = os.environ.copy()
         env["HOME"] = "/opt/edusignage"
+        env["XDG_CONFIG_HOME"] = "/opt/edusignage/.config"
         env["DISPLAY"] = DISPLAY
         env["XDG_RUNTIME_DIR"] = XDG_RUNTIME_DIR
         env["XAUTHORITY"] = XAUTHORITY

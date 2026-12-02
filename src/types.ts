@@ -247,6 +247,44 @@ export interface BluetoothStatus {
   message?: string;
 }
 
+export interface GamepadDiagnosticNode {
+  path: string;
+  name: string;
+  readable: boolean;
+  writable: boolean;
+}
+
+export interface GamepadDiagnostic {
+  ok: boolean;
+  simulated?: boolean;
+  usbPs3Detected: boolean;
+  usbPs3Product: string;
+  hidSonyLoaded: boolean;
+  inputGroupOk: boolean;
+  udevRulesInstalled: boolean;
+  retroarchInstalled: boolean;
+  retroarchInputDriver: string;
+  retroarchJoypadDriver: 'sdl2' | 'udev' | 'other';
+  nodes: GamepadDiagnosticNode[];
+  message?: string;
+}
+
+export interface LiveGamepadSnapshot {
+  ok: boolean;
+  simulated?: boolean;
+  connected: boolean;
+  device: string;
+  name: string;
+  kind: 'ps3' | 'ps4' | 'gamepad' | 'other';
+  usbPs3Detected: boolean;
+  needsPsWake: boolean;
+  numButtons: number;
+  numAxes: number;
+  pressedButtons: number[];
+  axes: number[];
+  message?: string;
+}
+
 export type WebcamMode = 'mirror' | 'eyetoy' | 'presence' | 'photocall';
 
 export type WebcamEffect = 'natural' | 'pixel' | 'gameboy' | 'neon' | 'comic';

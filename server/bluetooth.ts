@@ -1,10 +1,20 @@
 import { execFile } from 'child_process';
 import fs from 'fs';
+import path from 'path';
 import { promisify } from 'util';
-import type { BluetoothControllerDevice, BluetoothStatus, JoystickSlotInfo } from '../src/types.ts';
+import type {
+  BluetoothControllerDevice,
+  BluetoothStatus,
+  GamepadDiagnostic,
+  GamepadDiagnosticNode,
+  JoystickSlotInfo,
+  LiveGamepadSnapshot,
+} from '../src/types.ts';
 
 const execFileAsync = promisify(execFile);
 export const BT_MAC_REGEX = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+const JS_DEVICE_REGEX = /^\/dev\/input\/js[0-7]$/;
+let previewJoypadDriver: 'sdl2' | 'udev' = 'sdl2';
 
 const previewDevices: BluetoothControllerDevice[] = [
   {
@@ -269,5 +279,290 @@ export async function trustPs3UsbServer(): Promise<{ ok: boolean; message: strin
     ok: true,
     message: 'Modo PS3 Sixaxis verificado. Conecta el mando PS3 por cable USB 5 segundos, desconéctalo y pulsa el botón PS.',
     status: statusAfter,
+  };
+}
+
+function detectUsbPs3(): { detected: boolean; product: string } {
+  try {
+    if (!fs.existsSync('/sys/bus/usb/devices')) return { detected: false, product: '' };
+    for (const entry of fs.readdirSync('/sys/bus/usb/devices')) {
+      const dir = path.join('/sys/bus/usb/devices', entry);
+      const vidP = path.join(dir, 'idVendor');
+      const pidP = path.join(dir, 'idProduct');
+      if (fs.existsSync(vidP) && fs.existsSync(pidP)) {
+        const vid = fs.readFileSync(vidP, 'utf-8').trim().toLowerCase();
+        const pid = fs.readFileSync(pidP, 'utf-8').trim().toLowerCase();
+        if (vid === '054c' && pid === '0268') {
+          const prodP = path.join(dir, 'product');
+          const product = fs.existsSync(prodP)
+            ? fs.readFileSync(prodP, 'utf-8').trim() || 'Sony PLAYSTATION(R)3 Controller'
+            : 'Sony PLAYSTATION(R)3 Controller';
+          return { detected: true, product };
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { detected: false, product: '' };
+}
+
+function listJsNodes(): GamepadDiagnosticNode[] {
+  const nodes: GamepadDiagnosticNode[] = [];
+  try {
+    if (!fs.existsSync('/dev/input')) return nodes;
+    const files = fs
+      .readdirSync('/dev/input')
+      .filter((f) => /^js[0-7]$/.test(f))
+      .sort();
+    for (const js of files) {
+      const full = `/dev/input/${js}`;
+      const sysName = `/sys/class/input/${js}/device/name`;
+      const name = fs.existsSync(sysName) ? fs.readFileSync(sysName, 'utf-8').trim() || js : js;
+      let readable = false;
+      let writable = false;
+      try {
+        fs.accessSync(full, fs.constants.R_OK);
+        readable = true;
+      } catch {
+        readable = false;
+      }
+      try {
+        fs.accessSync(full, fs.constants.W_OK);
+        writable = true;
+      } catch {
+        writable = false;
+      }
+      nodes.push({ path: full, name, readable, writable });
+    }
+  } catch {
+    // ignore
+  }
+  return nodes;
+}
+
+export async function getGamepadDiagnosticsServer(): Promise<GamepadDiagnostic> {
+  const isPi = fs.existsSync('/opt/edusignage/app/configure_retroarch.sh');
+  const usb = detectUsbPs3();
+  const nodes = listJsNodes();
+  if (!isPi && !usb.detected && nodes.length === 0) {
+    return {
+      ok: true,
+      simulated: true,
+      usbPs3Detected: false,
+      usbPs3Product: '',
+      hidSonyLoaded: true,
+      inputGroupOk: true,
+      udevRulesInstalled: true,
+      retroarchInstalled: false,
+      retroarchInputDriver: previewJoypadDriver === 'sdl2' ? 'x' : 'udev',
+      retroarchJoypadDriver: previewJoypadDriver,
+      nodes: [
+        {
+          path: '/dev/input/js0',
+          name: 'Sony PLAYSTATION(R)3 Controller (Vista previa)',
+          readable: true,
+          writable: true,
+        },
+      ],
+    };
+  }
+
+  let raInput = 'x';
+  let raJoypad: 'sdl2' | 'udev' | 'other' = 'sdl2';
+  const raCfg = '/opt/edusignage/.config/retroarch/retroarch.cfg';
+  try {
+    if (fs.existsSync(raCfg)) {
+      const content = fs.readFileSync(raCfg, 'utf-8');
+      const mI = content.match(/^[ \t]*input_driver[ \t]*=[ \t]*"([^"]+)"/m);
+      const mJ = content.match(/^[ \t]*input_joypad_driver[ \t]*=[ \t]*"([^"]+)"/m);
+      if (mI) raInput = mI[1].trim().toLowerCase();
+      if (mJ) {
+        const val = mJ[1].trim().toLowerCase();
+        raJoypad = val === 'sdl2' || val === 'udev' ? val : 'other';
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const raCheck = await runCmd('which', ['retroarch'], 2000);
+  return {
+    ok: true,
+    simulated: false,
+    usbPs3Detected: usb.detected,
+    usbPs3Product: usb.product,
+    hidSonyLoaded: fs.existsSync('/sys/module/hid_sony') || fs.existsSync('/sys/bus/hid/drivers/sony'),
+    inputGroupOk: true,
+    udevRulesInstalled: fs.existsSync('/etc/udev/rules.d/99-edusignage-gamepads.rules'),
+    retroarchInstalled: raCheck.ok,
+    retroarchInputDriver: raInput,
+    retroarchJoypadDriver: raJoypad,
+    nodes,
+  };
+}
+
+export async function readLiveGamepadServer(device = ''): Promise<LiveGamepadSnapshot> {
+  const usb = detectUsbPs3();
+  const nodes = listJsNodes();
+  const cleanDevice = device.trim();
+  if (cleanDevice && !JS_DEVICE_REGEX.test(cleanDevice)) {
+    return {
+      ok: false,
+      simulated: false,
+      connected: false,
+      device: '',
+      name: '',
+      kind: 'other',
+      usbPs3Detected: usb.detected,
+      needsPsWake: false,
+      numButtons: 0,
+      numAxes: 0,
+      pressedButtons: [],
+      axes: [],
+      message: 'Ruta de dispositivo joystick no válida.',
+    };
+  }
+
+  const target = cleanDevice || nodes[0]?.path || '';
+  if (!target && !fs.existsSync('/opt/edusignage/app/configure_retroarch.sh')) {
+    return {
+      ok: true,
+      simulated: true,
+      connected: true,
+      device: '/dev/input/js0',
+      name: 'Sony PLAYSTATION(R)3 Controller (Vista previa)',
+      kind: 'ps3',
+      usbPs3Detected: true,
+      needsPsWake: false,
+      numButtons: 17,
+      numAxes: 6,
+      pressedButtons: [],
+      axes: [0, 0, 0, 0, 0, 0],
+      message: 'Vista previa sin hardware físico conectado. Conecta un mando en tu PC para probar aquí o ejecuta en la Raspberry Pi.',
+    };
+  }
+
+  if (!target || !fs.existsSync(target)) {
+    return {
+      ok: true,
+      simulated: false,
+      connected: false,
+      device: target || '/dev/input/js0',
+      name: usb.product,
+      kind: usb.detected ? 'ps3' : 'other',
+      usbPs3Detected: usb.detected,
+      needsPsWake: usb.detected,
+      numButtons: 0,
+      numAxes: 0,
+      pressedButtons: [],
+      axes: [],
+      message: usb.detected
+        ? 'Mando PS3 detectado en USB (054c:0268) pero sin nodo /dev/input/js0 activo aún: pulsa el botón PS.'
+        : 'No hay ningún mando detectado en /dev/input/js*.',
+    };
+  }
+
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const buttonsState = new Map<number, number>();
+    const axesState = [0, 0, 0, 0, 0, 0];
+    const chunk = Buffer.alloc(8);
+    for (let i = 0; i < 512; i++) {
+      let bytesRead = 0;
+      try {
+        bytesRead = fs.readSync(fd, chunk, 0, 8, null);
+      } catch {
+        break;
+      }
+      if (bytesRead < 8) break;
+      const value = chunk.readInt16LE(4);
+      const evType = chunk.readUInt8(6) & 0x7f;
+      const num = chunk.readUInt8(7);
+      if (evType === 0x01) {
+        buttonsState.set(num, value ? 1 : 0);
+      } else if (evType === 0x02 && num < axesState.length) {
+        axesState[num] = Math.round(Math.max(-1, Math.min(1, value / 32767)) * 100) / 100;
+      }
+    }
+    const pressedButtons = Array.from(buttonsState.entries())
+      .filter(([, v]) => v === 1)
+      .map(([k]) => k)
+      .sort((a, b) => a - b);
+    const nodeMeta = nodes.find((n) => n.path === target);
+    const name = nodeMeta?.name || path.basename(target);
+    const hasAxis = axesState.slice(0, 4).some((v) => Math.abs(v) > 0.08);
+    return {
+      ok: true,
+      simulated: false,
+      connected: true,
+      device: target,
+      name,
+      kind: usb.detected ? 'ps3' : inferKind(name),
+      usbPs3Detected: usb.detected,
+      needsPsWake: usb.detected && pressedButtons.length === 0 && !hasAxis,
+      numButtons: 17,
+      numAxes: 6,
+      pressedButtons,
+      axes: axesState,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      simulated: false,
+      connected: false,
+      device: target,
+      name: '',
+      kind: 'other',
+      usbPs3Detected: usb.detected,
+      needsPsWake: false,
+      numButtons: 0,
+      numAxes: 0,
+      pressedButtons: [],
+      axes: [],
+      message: err instanceof Error ? err.message : 'Error leyendo dispositivo joystick.',
+    };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export async function applyRetroarchDriverServer(driver: 'sdl2' | 'udev'): Promise<{
+  ok: boolean;
+  driver: 'sdl2' | 'udev';
+  message: string;
+  diagnostics: GamepadDiagnostic;
+}> {
+  previewJoypadDriver = driver;
+  const scriptPath = '/opt/edusignage/app/configure_retroarch.sh';
+  if (!fs.existsSync(scriptPath)) {
+    return {
+      ok: true,
+      driver,
+      message: `Controlador '${driver}' seleccionado (en la Raspberry Pi actualiza retroarch.cfg y reglas udev).`,
+      diagnostics: await getGamepadDiagnosticsServer(),
+    };
+  }
+  const res = await execFileAsync('/bin/bash', [scriptPath], {
+    timeout: 40000,
+    env: { ...process.env, EDUSIGNAGE_RA_JOYPAD_DRIVER: driver },
+  })
+    .then(() => ({ ok: true, err: '' }))
+    .catch((e: { message?: string }) => ({ ok: false, err: e.message || 'Error ejecutando configure_retroarch.sh' }));
+
+  return {
+    ok: res.ok,
+    driver,
+    message: res.ok
+      ? `RetroArch actualizado con controlador '${driver}'.`
+      : res.err,
+    diagnostics: await getGamepadDiagnosticsServer(),
   };
 }

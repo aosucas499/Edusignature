@@ -177,6 +177,15 @@ elif [[ -f "${REPO_DIR}/pi_package/web/index.html" ]]; then
   cp -r "${REPO_DIR}/pi_package/web/"* "${INSTALL_DIR}/web/"
 fi
 
+mkdir -p "${INSTALL_DIR}/media/images" "${INSTALL_DIR}/media/videos" "${INSTALL_DIR}/media/web" "${INSTALL_DIR}/media/roms"
+if [[ -d "${REPO_DIR}/src/assets/images" ]]; then
+  cp -n "${REPO_DIR}/src/assets/images/"edusignage_campus_banner_*.jpg "${INSTALL_DIR}/media/images/campus_atrio.jpg" 2>/dev/null || true
+  cp -n "${REPO_DIR}/src/assets/images/"edusignage_robotics_slide_*.jpg "${INSTALL_DIR}/media/images/taller_robotica.jpg" 2>/dev/null || true
+  cp -n "${REPO_DIR}/src/assets/images/"edusignage_school_crest_*.jpg "${INSTALL_DIR}/media/images/escudo_centro.jpg" 2>/dev/null || true
+  chown -R edusignage:edusignage "${INSTALL_DIR}/media/images" 2>/dev/null || true
+  chmod 0644 "${INSTALL_DIR}/media/images/"*.jpg 2>/dev/null || true
+fi
+
 for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
   if [[ -f "$boot_cfg" ]] && grep -qE '^[[:space:]]*hdmi_ignore_cec(_init)?=1' "$boot_cfg"; then
     cp "$boot_cfg" "${SNAP_DIR}/$(basename "$boot_cfg").bak"

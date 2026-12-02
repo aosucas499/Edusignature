@@ -7,6 +7,7 @@ standby HTML (/standby) y puente seguro hacia scheduler/player/system-helper.
 import asyncio
 import hashlib
 import hmac
+import html
 import json
 import mimetypes
 import os
@@ -18,6 +19,20 @@ import socket
 import time
 from datetime import datetime
 from typing import Any, Optional
+
+for _ext, _mime in (
+    (".svg", "image/svg+xml"),
+    (".webp", "image/webp"),
+    (".png", "image/png"),
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".gif", "image/gif"),
+    (".js", "application/javascript"),
+    (".mjs", "application/javascript"),
+    (".css", "text/css"),
+    (".woff2", "font/woff2"),
+):
+    mimetypes.add_type(_mime, _ext)
 
 import psutil
 from fastapi import Cookie, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -293,6 +308,12 @@ async def startup_event() -> None:
         os.makedirs(os.path.join(MEDIA_ROOT, sub), mode=0o755, exist_ok=True)
 
 
+for _sub in ("images", "videos", "web", "roms"):
+    try:
+        os.makedirs(os.path.join(MEDIA_ROOT, _sub), mode=0o755, exist_ok=True)
+    except OSError:
+        pass
+
 if os.path.exists(MEDIA_ROOT):
     app.mount("/media", StaticFiles(directory=MEDIA_ROOT), name="media")
 
@@ -522,22 +543,118 @@ async def update_standby(b: dict, _user: str = Depends(require_auth)):
         await db.close()
 
 
+def _safe_standby_logo_url(raw: str) -> str:
+    val = str(raw or "").strip()
+    if not val:
+        return ""
+    if val.startswith("/") and not val.startswith("//"):
+        return val
+    if val.startswith(("http://", "https://")):
+        return val
+    return ""
+
+
 @app.get("/standby", response_class=HTMLResponse)
 async def standby_screen_html():
     db = await get_db()
     try:
-        cfg = dict(await (await db.execute("SELECT * FROM standby_config WHERE id = 1")).fetchone())
+        row = await (await db.execute("SELECT * FROM standby_config WHERE id = 1")).fetchone()
+        cfg = dict(row) if row else {}
     finally:
         await db.close()
-    msgs = json.loads(cfg.get("messages_json") or "[]")
-    bg = "#0b1120" if cfg.get("theme") == "dark" else "#f8fafc"
-    fg = "#f8fafc" if cfg.get("theme") == "dark" else "#0f172a"
-    return f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><title>{cfg['school_name']}</title>
-    <style>body{{margin:0;background:{bg};color:{fg};font-family:sans-serif;height:100vh;display:flex;flex-direction:column;justify-content:space-between;padding:4rem;box-sizing:border-box}}
-    .top{{display:flex;justify-content:space-between;align-items:center}} .clk{{font-size:4rem;font-weight:700;font-variant-numeric:tabular-nums}} .msg{{font-size:1.75rem;padding:1.5rem 2rem;border:1px solid rgba(148,163,184,.3);border-radius:1rem}}</style>
-    </head><body><div class="top"><div><h1 style="margin:0;font-size:2.75rem">{cfg['school_name']}</h1><p style="opacity:.75;font-size:1.25rem">{cfg['subtitle']}</p></div>
-    <div class="clk" id="clk"></div></div><div class="msg">{msgs[0] if msgs else ''}</div>
-    <script>setInterval(()=>{{document.getElementById('clk').textContent=new Date().toLocaleTimeString('es-ES',{{hour:'2-digit',minute:'2-digit'}})}},1000);</script></body></html>"""
+    try:
+        msgs = json.loads(cfg.get("messages_json") or "[]")
+        if not isinstance(msgs, list):
+            msgs = []
+    except Exception:
+        msgs = []
+    clean_msgs = [str(m).strip() for m in msgs if str(m).strip()]
+    is_dark = cfg.get("theme", "dark") != "light"
+    bg = "#0b1120" if is_dark else "#f8fafc"
+    fg = "#f8fafc" if is_dark else "#0f172a"
+    card_bg = "rgba(15, 23, 42, 0.72)" if is_dark else "rgba(255, 255, 255, 0.86)"
+    border_col = "rgba(148, 163, 184, 0.25)" if is_dark else "rgba(15, 23, 42, 0.14)"
+
+    school_name = html.escape(str(cfg.get("school_name") or "EduSignage Pi"))
+    subtitle = html.escape(str(cfg.get("subtitle") or ""))
+    logo_url = _safe_standby_logo_url(cfg.get("logo_path") or "/media/images/escudo_centro.jpg")
+    escaped_logo = html.escape(logo_url, quote=True)
+    show_clock = bool(cfg.get("show_clock", 1))
+    show_date = bool(cfg.get("show_date", 1))
+    msgs_json_safe = json.dumps(clean_msgs, ensure_ascii=False).replace("<", "\\u003c")
+
+    logo_block = (
+        f'<img id="school-logo" src="{escaped_logo}" alt="Logotipo de {school_name}" '
+        f'style="width:96px;height:96px;border-radius:18px;object-fit:cover;background:#ffffff;padding:4px;border:1px solid {border_col};flex-shrink:0" '
+        f'onerror="this.style.display=\'none\';document.getElementById(\'school-logo-fallback\').style.display=\'flex\';">'
+        if escaped_logo
+        else ""
+    )
+    fallback_display = "none" if escaped_logo else "flex"
+
+    favicon_svg = (
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E"
+        "%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E"
+        "%3Cpath d='M7 9h18v11H7z' fill='none' stroke='white' stroke-width='2.2'/%3E"
+        "%3Cpath d='M12 24h8' stroke='white' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E"
+    )
+
+    return f"""<!doctype html><html lang="es"><head><meta charset="utf-8"><title>{school_name}</title>
+    <link rel="icon" type="image/svg+xml" href="{favicon_svg}">
+    <style>
+      *{{box-sizing:border-box}}
+      body{{margin:0;background:{bg};color:{fg};font-family:system-ui,-apple-system,'Segoe UI',sans-serif;height:100vh;display:flex;flex-direction:column;justify-content:space-between;padding:4rem;overflow:hidden}}
+      .top{{display:flex;justify-content:space-between;align-items:center;gap:2.5rem}}
+      .brand{{display:flex;align-items:center;gap:1.75rem;min-width:0}}
+      .crest-fallback{{width:96px;height:96px;border-radius:18px;background:#2563eb;color:#ffffff;align-items:center;justify-content:center;flex-shrink:0;border:1px solid {border_col}}}
+      .time-box{{text-align:right;font-variant-numeric:tabular-nums;flex-shrink:0}}
+      .clk{{font-size:4.5rem;font-weight:700;line-height:1;letter-spacing:-0.02em}}
+      .dt{{font-size:1.35rem;opacity:.72;margin-top:.5rem;text-transform:capitalize}}
+      .msg{{font-size:1.85rem;line-height:1.4;padding:1.75rem 2.25rem;background:{card_bg};border:1px solid {border_col};border-radius:1rem}}
+    </style>
+    </head><body>
+      <div class="top">
+        <div class="brand">
+          {logo_block}
+          <div id="school-logo-fallback" class="crest-fallback" style="display:{fallback_display}">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>
+            </svg>
+          </div>
+          <div>
+            <h1 style="margin:0;font-size:3rem;line-height:1.15">{school_name}</h1>
+            <p style="margin:.45rem 0 0;opacity:.75;font-size:1.35rem">{subtitle}</p>
+          </div>
+        </div>
+        <div class="time-box">
+          {'<div class="clk" id="clk"></div>' if show_clock else ''}
+          {'<div class="dt" id="dt"></div>' if show_date else ''}
+        </div>
+      </div>
+      <div class="msg" id="msg">{html.escape(clean_msgs[0]) if clean_msgs else ''}</div>
+      <script>
+        (function(){{
+          var msgs = {msgs_json_safe};
+          var idx = 0;
+          function tick(){{
+            var now = new Date();
+            var clk = document.getElementById('clk');
+            if (clk) clk.textContent = now.toLocaleTimeString('es-ES', {{hour:'2-digit',minute:'2-digit'}});
+            var dt = document.getElementById('dt');
+            if (dt) dt.textContent = now.toLocaleDateString('es-ES', {{weekday:'long',day:'numeric',month:'long'}});
+          }}
+          tick();
+          setInterval(tick, 1000);
+          if (msgs.length > 1) {{
+            setInterval(function(){{
+              idx = (idx + 1) % msgs.length;
+              var el = document.getElementById('msg');
+              if (el) el.textContent = msgs[idx];
+            }}, 8000);
+          }}
+        }})();
+      </script>
+    </body></html>"""
 
 
 @app.get("/api/apps")
@@ -889,6 +1006,49 @@ async def sys_bluetooth_action(b: dict, _user: str = Depends(require_auth)):
 async def sys_bluetooth_ps3_usb(_user: str = Depends(require_auth)):
     res = await asyncio.to_thread(call_unix_socket, HELPER_SOCKET, {"op": "bt_ps3_usb"}, 20.0)
     await add_audit_log("admin", "bluetooth", "info" if res.get("ok") else "warning", res.get("message") or "Comprobación PS3 USB ejecutada.")
+    return res
+
+
+@app.get("/api/system/gamepad/diagnostics")
+async def sys_gamepad_diagnostics(_user: str = Depends(require_auth)):
+    res = await asyncio.to_thread(call_unix_socket, HELPER_SOCKET, {"op": "gamepad_diag"}, 10.0)
+    if not res.get("ok") and "nodes" not in res:
+        raise HTTPException(status_code=503, detail=res.get("error") or "Diagnóstico de mandos no disponible")
+    return res
+
+
+@app.get("/api/system/gamepad/live")
+async def sys_gamepad_live(device: str = "", _user: str = Depends(require_auth)):
+    res = await asyncio.to_thread(
+        call_unix_socket,
+        HELPER_SOCKET,
+        {"op": "gamepad_live", "params": {"device": device}},
+        4.0,
+    )
+    if not res.get("ok") and "pressedButtons" not in res:
+        raise HTTPException(status_code=503, detail=res.get("error") or "Lectura en vivo de mando no disponible")
+    return res
+
+
+@app.post("/api/system/gamepad/retroarch-driver")
+async def sys_gamepad_retroarch_driver(b: dict, _user: str = Depends(require_auth)):
+    driver = str((b or {}).get("driver", "sdl2")).strip().lower()
+    if driver not in ("sdl2", "udev"):
+        raise HTTPException(status_code=400, detail="Controlador RetroArch no permitido (usa 'sdl2' o 'udev').")
+    res = await asyncio.to_thread(
+        call_unix_socket,
+        HELPER_SOCKET,
+        {"op": "gamepad_apply_driver", "params": {"driver": driver}},
+        50.0,
+    )
+    await add_audit_log(
+        "admin",
+        "bluetooth",
+        "info" if res.get("ok") else "warning",
+        res.get("message") or f"Controlador RetroArch actualizado a {driver}.",
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error") or res.get("message") or "Error configurando RetroArch")
     return res
 
 

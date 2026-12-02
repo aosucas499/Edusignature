@@ -11,8 +11,11 @@ import re
 import subprocess
 
 from bluetooth_manager import (
+    apply_retroarch_gamepad_driver,
     get_bluetooth_status,
+    get_gamepad_diagnostics,
     perform_bluetooth_action,
+    read_live_gamepad,
     scan_bluetooth_controllers,
     trust_ps3_usb_controllers,
 )
@@ -148,6 +151,12 @@ def dispatch(req: dict) -> dict:
         return perform_bluetooth_action(str(params.get("mac", "")), str(params.get("action", "")))
     if op == "bt_ps3_usb":
         return trust_ps3_usb_controllers()
+    if op == "gamepad_diag":
+        return get_gamepad_diagnostics()
+    if op == "gamepad_live":
+        return read_live_gamepad(str(params.get("device", "")))
+    if op == "gamepad_apply_driver":
+        return apply_retroarch_gamepad_driver(str(params.get("driver", "sdl2")))
 
     if op == "samba_status":
         return get_samba_status()
